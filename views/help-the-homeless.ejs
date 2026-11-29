@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <% if (view !== "directory" || signedIn) { %><meta name="robots" content="noindex"><% } %>
+  <title><%= ({ directory: "Find resources", account: "My account", profile: "My profile", listing: "Edit a listing" })[view] || "Network" %> | Help the homeless</title>
+  <link rel="stylesheet" href="/help-the-homeless.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <div class="wrap site-nav">
+      <a class="brand" href="<%= base %>">Help the homeless</a>
+      <nav aria-label="Main navigation">
+        <a href="<%= base %>" <%= view === "directory" ? 'aria-current=page' : '' %>>Find resources</a>
+        <a href="<%= base %>/account" <%= view === "account" ? 'aria-current=page' : '' %>><%= signedIn ? "My account" : "Join or sign in" %></a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+  <% if (view === "directory") { %>
+    <section class="hero">
+      <div class="wrap hero-inner">
+        <div>
+          <h1>Find housing,<br>work, and support.</h1>
+          <p>Structured job and housing placement networks.</p>
+          <a class="button light" href="<%= base %>/account"><%= signedIn ? "Manage your account" : "Join the network" %></a>
+        </div>
+        <aside class="housing-policy" aria-label="Housing price policy">
+          <span class="policy-caption">Housing listings</span>
+          <strong>$10<span> / day max</span></strong>
+          <p>Free spaces are preferred and show up first.</p>
+        </aside>
+      </div>
+    </section>
+
+    <section class="wrap section">
+      <h2>Available resources</h2>
+      <nav class="filters" aria-label="Filter available resources">
+        <a href="<%= base %>" <%= !kind ? 'aria-current=page' : '' %>>All resources</a>
+        <% for (const [key, label] of Object.entries(kinds)) { %>
+          <a href="<%= base %>?kind=<%= key %>" <%= kind === key ? 'aria-current=page' : '' %>><%= label %></a>
+        <% } %>
+      </nav>
+      <% if (listings.length === 0) { %>
+        <div class="empty">
+          <h3><%= index > 1 ? "No more resources on this page" : "No listings in this category yet" %></h3>
+          <p>Businesses, organizations, and individuals can add an available resource through their account.</p>
+          <a href="<%= base %>/account">Offer a resource</a>
+        </div>
+      <% } else { %>
+        <div class="card-grid">
+          <% for (const listing of listings) { %>
+            <article class="card">
+              <div class="card-top">
+                <span class="tag"><%= housingTypes[listing.housing_type] || kinds[listing.kind] %></span>
+                <% if (listing.kind === "housing") { %>
+                  <strong class="price"><%= listing.daily_cents === 0 ? "Free" : "$" + (listing.daily_cents / 100).toFixed(2) + " / day" %></strong>
+                <% } %>
+              </div>
+              <h3><%= listing.title %></h3>
+              <p class="meta"><%= listing.city %> &middot; <%= listing.name %></p>
+              <p class="preserve"><%= listing.description %></p>
+              <% if (listing.contact_email) { %>
+                <a href="mailto:<%= encodeURIComponent(listing.contact_email).replace('%40', '@') %>">Email the provider</a>
+              <% } else { %>
+                <a href="<%= base %>/account">Sign in to contact the provider</a>
+              <% } %>
+            </article>
+          <% } %>
+        </div>
+        <p class="muted">Providers submit their own listings. Confirm availability and terms with the provider.</p>
+      <% } %>
+      <% if (index > 1 || more) { %>
+        <nav class="pagination" aria-label="Directory pages">
+          <% if (index > 1) { %><a href="<%= base %>?kind=<%= kind %>&amp;page=<%= index - 1 %>">Previous page</a><% } %>
+          <span>Page <%= index %></span>
+          <% if (more) { %><a href="<%= base %>?kind=<%= kind %>&amp;page=<%= index + 1 %>">Next page</a><% } %>
+        </nav>
+      <% } %>
+    </section>
+
+  <% } else if (view === "account") { %>
+    <section class="wrap section">
+      <h1>My account</h1>
+      <% if (!profile) { %>
+        <div class="empty narrow">
+          <h2>Set up your network profile</h2>
+          <p>Tell us what you represent and what you're looking for or able to offer.</p>
+          <a class="button" href="<%= base %>/profile">Set up profile</a>
+        </div>
+      <% } else { %>
+        <div class="account-grid">
+          <section class="card">
+            <p class="meta"><%= roles[profile.role] %></p>
+            <h2><%= profile.name %></h2>
+            <p><%= profile.city %></p>
+            <a href="<%= base %>/profile">Edit profile</a>
+            <% if (profile.needs) { %>
+              <h3>My private needs</h3>
+              <p class="preserve"><%= profile.needs %></p>
+            <% } %>
+          </section>
+          <section class="card">
+            <% if (provider) { %>
+              <h2>Offer a resource</h2>
+              <div class="actions">
+                <a class="button" href="<%= base %>/listings/new/housing">Add housing</a>
+                <a class="button outline" href="<%= base %>/listings/new/job">Add a job</a>
+                <a class="button outline" href="<%= base %>/listings/new/resource">Add another resource</a>
+              </div>
+            <% } else { %>
+              <h2>Find support</h2>
+              <p>Browse available housing, jobs, and other resources. Your private needs stay off the listing directory.</p>
+              <a class="button" href="<%= base %>">Browse resources</a>
+            <% } %>
+          </section>
+        </div>
+        <% if (provider || listings.length) { %>
+          <section class="subsection">
+            <h2>My listings</h2>
+            <% if (!listings.length) { %><p class="muted">You haven't added any listings yet.</p><% } %>
+            <% for (const listing of listings) { %>
+              <article class="listing-row">
+                <div>
+                  <h3><%= listing.title %></h3>
+                  <p class="meta"><%= kinds[listing.kind] %> &middot; <%= provider && listing.active ? "Listed" : "Hidden" %></p>
+                </div>
+                <form method="post" action="<%= base %>/listings/<%= listing.id %>" class="actions">
+                  <input type="hidden" name="csrf" value="<%= csrf %>">
+                  <% if (provider) { %>
+                    <a class="button outline" href="<%= base %>/listings/<%= listing.id %>/edit">Edit</a>
+                    <button type="submit" name="action" value="<%= listing.active ? 'pause' : 'publish' %>" class="button outline"><%= listing.active ? "Pause" : "Publish" %></button>
+                  <% } %>
+                  <button type="submit" name="action" value="delete" class="button outline danger">Delete</button>
+                </form>
+              </article>
+            <% } %>
+          </section>
+        <% } %>
+      <% } %>
+      <p class="account-links"><a href="/account">Future Music account settings</a> &middot; <a href="/logout">Sign out</a></p>
+    </section>
+
+  <% } else if (view === "profile" || view === "listing") { %>
+    <section class="wrap section form-section">
+      <a href="<%= base %>/account">My account</a>
+      <h1><%= view === "profile" ? "Network profile" : (item.id ? "Edit " : "Add ") + ({ housing: "housing", job: "a job", resource: "a resource" })[item.kind] %></h1>
+      <% if (errors.length) { %>
+        <div class="errors" role="alert"><ul>
+          <% for (const error of errors) { %><li><%= error %></li><% } %>
+        </ul></div>
+      <% } %>
+      <% if (view === "profile") { %>
+        <form class="portal-form card" method="post" action="<%= base %>/profile">
+          <input type="hidden" name="csrf" value="<%= csrf %>">
+          <label>What do you represent?
+            <select name="role" required>
+              <option value="">Choose a role</option>
+              <% for (const [key, label] of Object.entries(roles)) { %>
+                <option value="<%= key %>" <%= profile.role === key ? "selected" : "" %>><%= label %></option>
+              <% } %>
+            </select>
+          </label>
+          <label>Profile or organization name
+            <input name="name" required maxlength="100" value="<%= profile.name || '' %>" aria-describedby="profile-name-help">
+            <span class="hint" id="profile-name-help">Your profile name appears on any offer you publish.</span>
+          </label>
+          <label>City or service area
+            <input name="city" required maxlength="100" value="<%= profile.city || '' %>">
+          </label>
+          <label>What help are you looking for? <span class="hint">(Optional)</span>
+            <textarea name="needs" rows="4" maxlength="1000" aria-describedby="needs-help"><%= profile.needs || '' %></textarea>
+            <span class="hint" id="needs-help">This stays in your account. Leave out exact addresses and sensitive details.</span>
+          </label>
+          <button class="button" type="submit">Save profile</button>
+        </form>
+      <% } else { %>
+        <form class="portal-form card" method="post" action="<%= base %>/listings<%= item.id ? '/' + item.id : '' %>">
+          <input type="hidden" name="csrf" value="<%= csrf %>">
+          <input type="hidden" name="kind" value="<%= item.kind %>">
+          <label>Listing title
+            <input name="title" required maxlength="120" value="<%= item.title || '' %>">
+          </label>
+          <label>City or service area
+            <input name="city" required maxlength="100" value="<%= item.city || '' %>">
+          </label>
+          <label>What are you offering?
+            <textarea name="description" rows="5" required maxlength="1500" aria-describedby="listing-details-help"><%= item.description || '' %></textarea>
+            <span class="hint" id="listing-details-help">Include availability and any eligibility requirements. Leave exact street addresses and private contact details out of the public description.</span>
+          </label>
+          <% if (item.kind === "housing") { %>
+            <fieldset>
+              <legend>Housing terms</legend>
+              <label>Type of space
+                <select name="housingType" required>
+                  <option value="">Choose a space</option>
+                  <% for (const [key, label] of Object.entries(housingTypes)) { %>
+                    <option value="<%= key %>" <%= item.housing_type === key ? "selected" : "" %>><%= label %></option>
+                  <% } %>
+                </select>
+              </label>
+              <label>Daily rate in dollars, including required fees
+                <input name="dailyRate" type="number" inputmode="decimal" min="0" max="10" step="0.01" required value="<%= item.dailyRate || '' %>" aria-describedby="rate-help">
+                <span class="hint" id="rate-help">Free is preferred. Enter 0 for free housing.</span>
+              </label>
+              <label class="checkbox"><input type="checkbox" name="housingAgreement" value="yes" required <%= item.agreed ? "checked" : "" %>><span><%= housingAgreement %></span></label>
+            </fieldset>
+          <% } %>
+          <label>Listing contact email
+            <input name="contactEmail" type="email" autocomplete="email" required maxlength="254" value="<%= item.contact_email || '' %>">
+          </label>
+          <label class="checkbox"><input type="checkbox" name="shareContact" value="yes" required <%= item.share ? "checked" : "" %>><span>I agree that signed-in members can see this contact email.</span></label>
+          <button class="button" type="submit" name="action" value="save"><%= item.id ? "Save changes" : "Publish listing" %></button>
+        </form>
+      <% } %>
+    </section>
+
+  <% } else { %>
+    <section class="wrap section">
+      <h1>Help the homeless</h1>
+      <p><%= message %></p>
+      <a href="<%= base %>">Back to resources</a>
+    </section>
+  <% } %>
+  </main>
+  <footer class="site-footer">
+    <div class="wrap"><a href="/">Future Music Online</a></div>
+  </footer>
+</body>
+</html>

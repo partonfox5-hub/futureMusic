@@ -965,6 +965,10 @@ async function getProductBySku(sku) {
 }
 
 // --- AUTH MIDDLEWARE ---
+app.use('/helpthehomeless', require('./lib/help-the-homeless')({
+    query, requireLogin, rateLimit: writeGate.rateLimit
+}));
+
 const requireAuth = (req, res, next) => {
     if (req.session && req.session.userId) {
         return next();
@@ -1061,6 +1065,10 @@ app.post('/register', writeGate.rateLimit("register", 5, 60 * 60 * 1000), async 
             // Success! Auto-login the user
             req.session.userId = result.rows.insertId;
             req.session.email = email;
+            if (req.session.returnTo === '/helpthehomeless/account') {
+                delete req.session.returnTo;
+                return res.redirect('/helpthehomeless/account');
+            }
             res.redirect('/account');
 
         } catch (err) {
