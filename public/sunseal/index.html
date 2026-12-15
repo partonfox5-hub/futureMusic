@@ -76,11 +76,11 @@ function form(){
 }
 form();try{$('resume').hidden=!localStorage.getItem(storage)}catch{}
 const home=i=>({x:(i%4+.5)*S,y:(floor(i/4)+.5)*S}),sector=a=>floor(wrap(a.x,W)/S)+4*floor(wrap(a.y,H)/S)
-const total=a=>a.up.reduce((v,n)=>v+n,0),owned=()=>state.z.filter(a=>a.hp>0),buff=i=>owned().reduce((v,a)=>v+a.up[i],0),cap=a=>5+2*a.up[2]+floor(total(a)/2)
+const total=a=>a.up.reduce((v,n)=>v+n,0),owned=()=>state.z.filter(a=>a.hp>0),buff=i=>owned().reduce((v,a)=>v+a.up[i],0),cap=a=>5+2*a.up[2]+total(a)
 const health=a=>120+20*a.s[7]+a.level*12+gear(a,'Armor')*18+6*buff(1),pool=a=>30+a.s[5]*8+buff(0)*5,gear=(a,k)=>a.items[k]?.q||0
 function hero(p,s,w){return {...p,name:['Ari','Sora','Tarek','Nima','Bram','Vela'].find(n=>!state.party.some(a=>a.name===n)),s,w,kind:'hero',level:1,xp:0,sp:1,skills:[0,0,0,0],items:{},hp:1,mp:0,cd:0}}
 function recruit(p,s,w){let a=hero(p,s,w);state.party.push(a);a.hp=health(a);a.mp=pool(a);return a}
-function found(a){Object.assign(a,{up:[0,0,0],hp:650,max:650,claim:0,ready:false,job:null,build:0,buildings:[],gift:0,faith:1,invite:0});burst(a,'Shrine raised','#fff3aa')}
+function found(a){Object.assign(a,{up:[0,0,0],hp:650,max:650,claim:0,ready:false,job:null,build:0,buildings:[],gift:0,faith:1,invite:0,bloomAt:-3});burst(a,'Shrine raised','#fff3aa')}
 function init(){
  state={t:0,g:240,m:65,level:1,xp:0,party:[],folk:[],army:[],walls:[],loot:[],waves:0,serial:0,next:20+Math.random()*40,z:lands.map((name,i)=>({...home(i),name,i,kind:'shrine',hp:0,claim:0,up:[0,0,0]}))}
  found(state.z[4]);recruit(pos(home(4),-66,50),stats.slice(),weapon)
@@ -196,15 +196,21 @@ function fighter(a,d){
  if(b){if(dist(a,b)<=r)attack(a,b);else move(a,b,d,80+a.s[6]*7)}
 }
 const structures=['House','Blacksmith','Farm','Barracks','Fletcher','Tavern','Wizard tower','Market']
+// All three paths attract settlers. Devotion also grants its own bonus.
+const interval=a=>14/(1+.16*total(a)+.38*a.up[2])
+function growthInfo(a){
+ let n=state.folk.filter(v=>v.town===a.i).length
+ return ' · Civilians '+n+'/'+cap(a)+' · '+interval(a).toFixed(1)+'s per arrival'+(n>=cap(a)?' (full)':'')
+}
 function town(a,d){
  let locals=state.folk.filter(v=>v.town===a.i&&!v.held),n=locals.length,dev=a.up[2]
  a.faith=clamp(a.faith+d*(.006+dev*.003-(near(a,state.army,150)?.03:0)),.2,1)
  a.hp=Math.min(a.max,a.hp+d*(1+dev))
- if(state.folk.filter(v=>v.town===a.i).length<cap(a)&&(a.invite-=d)<=0){citizen(a);a.invite=14/(1+.38*dev);burst(a,'+ Disciple')}
+ if(state.folk.filter(v=>v.town===a.i).length<cap(a)&&(a.invite-=d)<=0){citizen(a);a.invite=interval(a);burst(a,'+ Disciple')}
  let work=d*(1+.4*dev)*a.faith
  if(a.job&&locals.some(v=>dist(v,a)<55)){
   a.job.left-=work
-  if(a.job.left<=0){let i=a.job.i;a.job=null;a.up[i]++;a.max+=230;a.hp+=230;burst(a,ranks[i][a.up[i]-1]);notify(a.name+' · '+(total(a)===9?'Palace complete':paths[i]+' upgraded'));menu()}
+  if(a.job.left<=0){let i=a.job.i,old=interval(a);a.job=null;a.up[i]++;a.invite*=interval(a)/old;a.bloomAt=state.t;a.max+=230;a.hp+=230;burst(a,ranks[i][a.up[i]-1]);notify(a.name+' · '+(total(a)===9?'Palace complete':paths[i]+' upgraded'));menu()}
  }
  if(n&&a.buildings.length<Math.min(8,n*2)&&(a.build+=work)>=15){
   let i=a.buildings.length,t=i*2.4+.3
@@ -331,7 +337,7 @@ function update(){
  refresh('tools',['Skills '+a.sp,'Magic','Gifts '+s.loot.length,'Build'].map(v=>btn(v,"panel('"+v.split(' ')[0]+"')")).join('')+btn('Leap','mode=\'Leap\'')+btn('Stop','stopParty()')+btn('Shrine','visit()'))
  let local=s.z[sector(cam)]
  $('readout').innerHTML=paused?'<div class=msg>Paused · P to resume</div>':mode?'<div class=msg>'+mode+' · Left click target · Esc cancels</div>':local.claim>0?'<div class=msg>'+local.name+' · '+secs(local.claim)+' / 3:00'+(local.ready?' · Ready':near(local,s.army,85)?' · Contested':'')+'</div>':''
- if(b&&$('details'))$('details').textContent=b.kind==='shrine'?(b.hp>0?Math.ceil(b.hp)+' / '+b.max+' HP · Faith '+floor(b.faith*100)+'% · '+total(b)+'/9 '+(b.job?' · '+paths[b.job.i]+' '+Math.ceil(b.job.left)+' work left':''):secs(b.claim)+' / 3:00'):b.kind==='building'?'Autonomous settlement':Math.ceil(b.hp||0)+' HP'
+ if(b&&$('details'))$('details').textContent=b.kind==='shrine'?(b.hp>0?Math.ceil(b.hp)+' / '+b.max+' HP · Faith '+floor(b.faith*100)+'% · '+total(b)+'/9 '+growthInfo(b)+(b.job?' · '+paths[b.job.i]+' '+Math.ceil(b.job.left)+' work left':''):secs(b.claim)+' / 3:00'):b.kind==='building'?'Autonomous settlement':Math.ceil(b.hp||0)+' HP'
 }
 function visit(){let b=near(cam,owned());if(b){cam=pos(b);panel('Shrine',b)}}
 function stopParty(){for(let a of sel){a.returnTo=a.goal=a.target=null;a.air=0}mode=''}
@@ -397,6 +403,59 @@ function scenery(a){
  if(a.type==='tree'){rect('#634336',-4,-22,9,23);for(let j=0;j<3;j++){let y=-12-j*17,r=28-j*6;poly('#275458',-r,y,0,y-40,r,y+2,3,y+8);poly(i===0?'#f3ffff':i===8?'#ef9880':'#7faf61',-r,y,0,y-40,3,y+7)}}
  else{rock(0,0,1.5);rock(-6,-15,.94);rock(1,-30,.65)}
 }
+// Stable planting positions keep earlier flowers in place as the garden grows.
+function garden(a,n){
+ const phase=a.i*1.47
+ c.save();c.scale(1,Y)
+ let r=45+n*14,grass=c.createRadialGradient(0,0,8,0,0,r)
+ grass.addColorStop(0,'#799942ad');grass.addColorStop(.65,'#9aba498c');grass.addColorStop(1,'#badd5600')
+ oval(grass,0,0,r);c.restore()
+ for(let i=0;i<Math.ceil(n*8);i++){
+  let k=i*.61803399*TAU+phase,u=Math.min(1,n*8-i),ringIndex=floor(i/8)
+  let d=ringIndex===0?38:66+ringIndex*9+8*Math.sin(i*7)
+  let x=Math.cos(k)*d,y=Math.sin(k)*d*Y
+  c.save();c.translate(x,y);let size=(.75+.28*Math.sin(i*3.7)+ringIndex*.035)*u;c.scale(size,size)
+  oval('#556e3938',1,1,12,4)
+  for(let j=-2;j<=2;j++){
+   let h=6+4*Math.sin(i*12+j)+ringIndex*.6
+   poly(j%2?'#418552':'#72a73e',0,1,j*4-3,-h*.56,j*6,-h,j*4+2,-h*.4)
+   line('#b3cf54',.9,0,1,j*6,-h)
+  }
+  if(i%3!==1){
+   let sway=1.4*Math.sin(time*2+i),h=-9-ringIndex*.6
+   line('#31754a',1.3,0,0,sway,h)
+   for(let j=0;j<5;j++)oval(['#fff9ce','#ef5275','#ff9b36','#c7a4ff','#fffef4'][i%5],sway+Math.cos(j*TAU/5)*2.7,h+Math.sin(j*TAU/5)*2.3,2.1)
+   oval('#ffcf35',sway,h,1.8)
+  }
+  c.restore()
+ }
+}
+function radiance(a,n,front){
+ let t=time,extent=30+9*n,lift=64+15*n
+ c.save();c.globalCompositeOperation='lighter'
+ if(!front){
+  let glow=c.createRadialGradient(0,-lift*.45,0,0,-lift*.45,lift*.72)
+  glow.addColorStop(0,'#ffc45d');glow.addColorStop(1,'#ffb83b00')
+  c.globalAlpha=.13+n*.036+.035*Math.sin(t*2)
+  oval(glow,0,-lift*.45,lift*.72)
+  for(let j=-2;j<=2;j++){
+   let x=lift*(j*.21+.07*Math.sin(t*.8+j))
+   let ray=c.createLinearGradient(0,0,0,-lift*1.36)
+   ray.addColorStop(0,'#ffcf68');ray.addColorStop(1,'#fff28800')
+   poly(ray,-6,0,x-10,-lift*1.36,x+10,-lift*1.36,6,0)
+  }
+ }
+ for(let i=front?0:1;i<4+6*n;i+=2){
+  let k=i*2.4+a.i+t*.38,age=(i*.382+t*(.16+.02*(i%5)))%1
+  let x=Math.cos(k)*extent*(.46+.48*Math.sin(i*17)**2),y=(front?1:-1)*Math.abs(Math.sin(k))*extent*.43-age*lift
+  let s=(1+n*.17)*(1+.5*Math.sin(t*4+i))
+  c.globalAlpha=Math.sin(age*Math.PI)*(.48+.05*n)
+  oval('#ffab39',x,y,s*.86)
+  if(i%3===0)poly('#fff4cb',x-s*1.6,y,x-s*.25,y-s*.3,x,y-s*2.6,x+s*.25,y-s*.3,x+s*1.6,y,x+s*.25,y+s*.3,x,y+s*2.6,x-s*.25,y+s*.3)
+ }
+ c.restore()
+}
+function bloom(a){return total(a)-Math.max(0,1-(state.t-(a.bloomAt??-3))/2)}
 function seal(a){
  ring('#70413066',64,3);ring(a.hp?'#fff3b2':'#fff3c7',59,1.5);ring('#8d543965',53,1)
  for(let j=0;j<16;j++){c.save();c.scale(1,Y);c.rotate(j*TAU/16);poly(j%4?'#9c593c99':'#fff0a8',-3,-56,0,j%4?-63:-74,3,-56,0,-51);c.restore()}
@@ -513,7 +572,7 @@ function draw(a){
   else if(a.type==='Drawbridge'){for(let i=-2;i<=2;i++)rect('#92532e',-12,i*4,24,3)}
   else{for(let j of a.type==='Gate'?[-10,10]:[-10,-5,0,5,10]){rect('#623829',j-3,-21,6,26);rect('#bd7641',j-3,-21,3,26)}rect('#ebac56',-12,-22,24,4)}
  }
- else if(a.kind==='shrine'){if(a.hp){c.save();shrine(a);c.restore();if(a.job){rect(ink,-25,14,50,5);rect(sun,-25,14,50*(1-a.job.left/(12+6*a.up[a.job.i])),5)}}}
+ else if(a.kind==='shrine'){if(a.hp){c.save();shrine(a);c.restore();if(total(a))radiance(a,bloom(a),true);if(a.job){rect(ink,-25,14,50,5);rect(sun,-25,14,50*(1-a.job.left/(12+6*a.up[a.job.i])),5)}}}
  else person(a)
  c.restore()
  if(live&&(a.kind==='enemy'||a.kind==='hero'||a.kind==='shrine'&&a.hp||a.held)){
@@ -589,7 +648,7 @@ function worldDraw(){
   c.drawImage(textures[a.i],floor(x-w/2),floor(y-h/2),Math.ceil(w)+1,Math.ceil(h)+1)
   if(a.i%4===0)rect('#181726',x-w/2-6,y-h/2,12,h+1)
  }
- for(let a of state.z){let [x,y]=screen(a);c.save();c.translate(x,y);c.scale(Z,Z);seal(a);c.restore()}
+ for(let a of state.z){let [x,y]=screen(a);c.save();c.translate(x,y);c.scale(Z,Z);if(a.hp>0&&total(a)&&x>-245*Z&&x<width+245*Z&&y>-180*Z&&y<height+360*Z){garden(a,bloom(a));radiance(a,bloom(a),false)}seal(a);c.restore()}
  let objects=[...decor,...state.z,...state.z.flatMap(a=>a.buildings||[]),...state.folk,...state.army,...state.walls,...state.party].filter(a=>{
  if(a.hp<=0)return false
  let [x,y]=screen(a);return x>-120*Z&&x<width+120*Z&&y>-65*Z&&y<height+240*Z})
