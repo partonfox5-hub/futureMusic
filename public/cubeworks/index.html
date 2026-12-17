@@ -1,0 +1,534 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no"><title>Cube Works • Frontier Exchange</title>
+<style>*{margin:0}body{background:#182b2c;overflow:hidden}canvas{display:block;width:100vw;height:100dvh;touch-action:none;user-select:none}</style>
+<canvas id="game"></canvas><script>
+'use strict'
+const canvas=document.querySelector('canvas'),g=canvas.getContext('2d'),R=Math.random,ceil=Math.ceil,abs=Math.abs,round=Math.round,clamp=(v,l,h)=>Math.max(l,Math.min(h,v)),rand=n=>Math.floor(R()*n),pick=a=>a[rand(a.length)],dist=(a,b)=>Math.hypot(a.x-b.x,a.z-b.z),key=p=>round(p.x)+52+105*(round(p.z)+52),cell=k=>({x:k%105-52,z:Math.floor(k/105)-52}),inside=p=>Math.max(abs(p.x),abs(p.z))<=52
+const colors=['#ff644d','#42c4ff','#ffce3f','#b486ff','#45e297'],names=['Ember','Azure','Gold','Lilac','Jade'],ink='#182d30',paper='#fff7dc',sun='#ffc34d',mint='#87edba',red='#ff8266',stone='#556168',wood='#ac653b'
+let W,H,s,cx=0,cz=-.8,zoom=.88,clock=0,money=90,earned=0,raid=110,eventAt=70,ambush=60,wave=0,rate=1,over=false
+let buildings=['Hoist','Assembly','Exchange','Barracks','Pineport','Cinder Bay','Quartz Hill','Far Reach'].map((name,i)=>({name,x:[-6,0,6,-4,-20,28,-33,44][i],z:[2,0,-2,-6,-14,18,32,-40][i],hp:400,max:400,prices:colors.map(()=>12+rand(14)),foreign:i>=4}))
+const [mine,yard,home,fort]=buildings,markets=[home,...buildings.slice(4)],base=buildings.slice(0,4)
+let tiles={},people=[],ore=[0,1,2,4,3],stock=[],pieces={},goods=[],templates=[{4:-1},{4:0},{4:1}],ti=0,open=[4],layer=0,brush=-1,levels=[0,0,0,0,0,0,0,0],lastMine=0,lastAuto=0,selected=[],focus=null,panel='',tool=0,drag=null,mouse={x:0,y:0},buttons=[],targets=[],keys={},msg='',until=0,notice='',page=0,source=0,dest=1,item=0,contextAt={},session=null
+const plan=()=>templates[ti],slots=()=>Object.keys(plan()).map(Number),missing=()=>slots().filter(i=>pieces[i]==null),live=o=>o.hp>0,toast=t=>{msg=t;until=performance.now()+2600},pay=n=>{if(money<n){toast('Need $'+(n-money)+' more');return false}money-=n;return true}
+function product(parts,bad=false,brand=levels[6]){return {parts,bad,brand}}
+function price(p,m){
+ let a=Object.values(p.parts),e=m.event,bonus=e&&e.end>clock?e:null
+ let sum=a.reduce((v,c)=>v+m.prices[c]*(bonus?.type===c?bonus.mul:1),0)
+ if(bonus&&(bonus.type===5&&a.length>1||bonus.type===6&&p.brand||bonus.type===7&&Object.keys(p.parts).some(i=>i>=9)))sum*=bonus.mul
+ return Math.max(1,round(sum*(1+dist(home,m)*.002)*Math.pow(1+.025*p.brand,a.length)*(p.bad?.25:1)))
+}
+function sell(p,m){let n=price(p,m);earned+=n;money+=n;toast(m.name+'   +$'+n+(p.bad?'   •   Defect −75%':''))}
+function snap(i,c,forced=false){
+ if(!live(yard)||pieces[i]!=null||!open.includes(i))return false
+ pieces[i]=c
+ if(Object.keys(pieces).length===slots().length){
+ let bad=forced||slots().some(k=>pieces[k]==null||plan()[k]>=0&&plan()[k]!==pieces[k])
+ goods.push(product(pieces,bad));pieces={};toast(bad?'Defect   •   25% resale':'Ready! Drag the parcel to Exchange')
+ }else layer=Math.floor((missing()[0]||0)/9)
+ return true
+}
+function resetParts(){stock.push(...Object.values(pieces));pieces={};layer=Math.floor(slots()[0]/9)}
+function next(d){ti=(ti+d+templates.length)%templates.length;resetParts()}
+const improvements=['Hoist speed','Mining truck','Market truck','Auto assembler','Precision','Assembly speed','Brand power','Barracks tier']
+const costs=[55,85,115,130,90,90,170,145]
+const roster=[
+['Clubman','Slinger','Archer','Spearman','Scout','Stone thrower','Dino rider','Warrior','Jaguar','Brute','Hand axe','Bowman'],
+['Axeman','Short swordsman','Broad swordsman','Hoplite','Chariot','Chariot archer','Cavalry','Camel rider','Composite bowman','Catapult','Ballista','Priest','Phalanx','Horse archer','War elephant','Elephant archer','Legion','Centurion','Long swordsman','Heavy cavalry','Cataphract','Helepolis','Heavy catapult','Heavy horse archer','Armored elephant','Immortal','Companion cavalry','Pictish warrior','Siege tower','Battering ram','Mohawk warrior','Swordsman','Horseman','War chariot','Forest prowler','Atlatlist'],
+['Knight','Pikeman','Crossbowman','Longbowman','Trebuchet','Paladin','Samurai','Berserker','Mongol rider','Choir knight','Conquistador','Mandekalu cavalry','War elephant guard','Chu-Ko-Nu','Landsknecht','Naresuan elephant','Camel archer','Huscarl','Templar','Heavy knight'],
+['Musketeer','Duelist','Cannon','Musketman','Lancer','Rifleman','Dragoon','Janissary','Minuteman','Tercio','Carolean','Hussar','Cossack','Winged hussar','Foreign legion','Gatling gun','Artillery','Impi','Sipahi','Great war infantry','Berber cavalry','Norwegian ski infantry'],
+['Gunner','Grenadier','Tank','Infantry','Bazooka','Anti-tank gun','Rocket artillery','Machine gun','Marine','Paratrooper','Landship','Anti-aircraft gun','Mobile SAM','Mechanized infantry','Modern armor','Panzer','Helicopter gunship','Fighter','Bomber','Jet fighter','Stealth bomber','Great war bomber','Triplane','B17','Zero','Pracinha','Mehal Sefari','Comanche rider'],
+['Blaster','Plasma trooper','Super soldier','Laser tank','Giant death robot','XCOM squad','Ion gunner','Drone','Titan','Pulse rider']]
+function recruit(name,t,enemy=false,pos=fort,job=''){
+ let ranged=/archer|bow|gun|sling|throw|cata(?!phr)|ballist|hele|cannon|musket|rifle|artillery|bazooka|tank|blast|plasma|drone|laser|trebuch|bomber|fighter|gatling|grenad|atlat|chu-/i.test(name)
+ let heavy=/tank|elephant|armor|titan|tower|ram|robot|cataphract/i.test(name),fast=/rider|caval|horse|scout|chariot|lancer|knight|fighter/i.test(name)
+ let hp=job?130:(75+t*40)*(heavy?2:ranged?.75:1)
+ people.push({name,t,job,enemy,x:pos.x+R()-.5,z:pos.z+R()-.5,hp,max:hp,speed:job?2.2:fast?2.7:heavy?1:1.65,range:ranged?4+t*.4:1,damage:10+t*6,cool:0,mode:'guard',to:0,from:-1,heavy,ranged})
+}
+recruit('Clubman',0,false,{x:3,z:3})
+recruit('Archer',0,false,{x:2,z:-4})
+const roads=['Inspect','Dirt','Paved','Freeway','Palisade','Stone','Bastion','Erase'],fees=[0,1,3,7,6,13,28,0],boost=[1,1.15,1.3,1.6],wall=k=>tiles[k]?.type>=4
+let rev=0
+function paint(p){
+ let k=key(p);p=cell(k)
+ if(!inside(p)||people.some(u=>key(u)===k)||buildings.some(b=>dist(b,p)<2)||tiles[k]?.type===tool)return
+ if(!tool)return
+ if(tool===7)delete tiles[k]
+ else if(pay(fees[tool])){let hp=[0,0,0,0,100,250,600][tool];tiles[k]={...p,type:tool,hp,max:hp}}
+ rev++
+}
+// Weighted A* permits breaching walls only for hostile parties.
+function route(a,b){
+ let start=key(a),end=key(b),q=[[start,0]],prev={},cost={[start]:0},best=start
+ while(q.length){
+ let j=0;for(let i=1;i<q.length;i++)if(q[i][1]<q[j][1])j=i
+ let k=q[j][0];q[j]=q[q.length-1];q.pop()
+ if(k===end){best=k;break}
+ let p=cell(k)
+ for(let d of [-105,105,1,-1,104,-104,106,-106]){
+ let n=k+d,v=cell(n),len=dist(p,v)
+ if(!inside(v)||len>1.5||wall(n)&&!a.enemy||len>1&&(wall(key({x:v.x,z:p.z}))||wall(key({x:p.x,z:v.z}))))continue
+ let c=cost[k]+(wall(n)?tiles[n].hp/20:len/(a.job?boost[tiles[n]?.type]||1:1))
+ if(cost[n]!=null&&cost[n]<=c)continue
+ cost[n]=c;prev[n]=k;q.push([n,c+dist(v,cell(end))/1.6])
+ }}
+ let path=[];while(best!==start){path.push(cell(best));best=prev[best]}return path
+}
+function walk(u,b,dt){
+ if(dist(u,b)<.45)return true
+ if(u.goal!==key(b)||u.rev!==rev){u.path=route(u,b);u.goal=key(b);u.rev=rev}
+ let v=u.path.at(-1)||b
+ if(!u.path.length&&key(u)!==key(b))return false
+ if(wall(key(v))){if(u.enemy)strike(u,tiles[key(v)]);return false}
+ let d=dist(u,v),f=Math.min(1,dt*u.speed*(u.job?boost[tiles[key(u)]?.type]||1:1)/(d||1))
+ u.x+=(v.x-u.x)*f;u.z+=(v.z-u.z)*f
+ if(f===1)u.path.pop()
+ return false
+}
+function strike(u,b){
+ if(u.cool>0)return
+ u.cool=.95;b.hp=Math.max(0,b.hp-u.damage);u.hit=b
+ if(!b.hp&&b.type){delete tiles[key(b)];rev++}
+ if(!b.hp&&base.includes(b))toast(b.name+' razed! Click ruins to rebuild')
+}
+function offer(i){return product(i<5?{4:i}:{3:i-5,4:(i-4)%5},false,i<5?0:1)}
+function tick(dt){
+ clock+=dt
+ if((lastMine-=dt)<=0&&ore.length<9&&live(mine)){ore.push(rand(5));lastMine=4/(1+levels[0]*.45)}
+ if(levels[3]&&live(yard)&&(lastAuto-=dt)<=0){
+ lastAuto=4/(levels[3]*(1+levels[5]*.4))
+ let i=missing().find(k=>stock.some(c=>plan()[k]<0||plan()[k]===c))
+ if(i!=null){let j=stock.findIndex(c=>plan()[i]<0||c===plan()[i]);snap(i,stock.splice(j,1)[0],missing().length===1&&R()<.22*.55**levels[4])}
+ }
+ if(Math.floor(clock/9)!==Math.floor((clock-dt)/9))for(let m of markets)m.prices=m.prices.map(v=>clamp(v+rand(9)-4,6,42))
+ if(clock>=eventAt){
+ let m=pick(markets),type=rand(8),mul=R()<.5?2.5:.35;m.event={type,mul,end:clock+45};eventAt=clock+55+rand(50)
+ notice=m.name+'  •  '+[...names,'Multi-cube','Branded','Tall stacks'][type]+' ×'+mul+' for 45s';if(!panel)panel='Market news';else toast(notice)
+ }
+ if(clock>=raid||clock>=ambush){
+ let big=clock>=raid,a=R()*6.28,b=big?yard:pick(people.filter(u=>u.job))||yard,d=big?19:10
+ let p={x:clamp(b.x+Math.sin(a)*d,-50,50),z:clamp(b.z+Math.cos(a)*d,-50,50)}
+ if(big){wave++;raid=clock+65+rand(70)}else ambush=clock+75+rand(95)
+ for(let i=0;i<(big?2+Math.min(wave,10):1);i++){let t=rand(Math.min(6,1+Math.floor(wave/3)));recruit(pick(roster[t]),t,true,p);people.at(-1).raid=big}
+ }
+ for(let u of people){
+ if(!live(u))continue
+ u.cool-=dt
+ if(u.move){if(walk(u,u.move,dt))u.move=null;continue}
+ if(u.job){
+ let dig=u.job==='mine',b=dig?(u.load?yard:mine):u.load?markets[u.to]:u.from<0?yard:markets[u.from]
+ if(live(b)&&walk(u,b,dt)){
+ if(u.load){if(dig)stock.push(u.load.c);else sell(u.load,b);u.load=null}
+ else if(dig){if(ore.length&&stock.length<100)u.load={c:ore.shift()}}
+ else if(u.from<0)u.load=goods.shift()
+ else{let p=offer(u.item),n=price(p,b);if(n<=money){money-=n;u.load=p}}
+ }
+ continue
+ }
+ let nearest=(arr)=>arr.filter(live).reduce((v,o)=>!v||dist(o,u)<dist(v,u)?o:v,null)
+ let target=u.attack&&live(u.attack)?u.attack:nearest(people.filter(v=>v.enemy!==u.enemy))
+ let escort=u.follow&&live(u.follow)?u.follow:null
+ if(u.enemy&&(!target||dist(u,target)>7))target=nearest([...base,...people.filter(v=>v.job)])
+ if(target&&(u.enemy||u.attack===target||dist(u,target)<(escort?5:9))){
+ if(dist(u,target)<=u.range+(target.prices?1:0))strike(u,target);else walk(u,target,dt)
+ }else if(escort&&dist(u,escort)>1.4)walk(u,escort,dt)
+ }
+ people=people.filter(live);selected=selected.filter(live);over=!base.some(live)
+}
+function project(x,z,h=0){return {x:W*.49+s*(.94*(x-cx)-.342*(z-cz)),y:H*.5+s*(.68*(.342*(x-cx)+.94*(z-cz))-.733*h)}}
+function ground(p,h=0){let a=(p.x-W*.49)/s,b=((p.y-H*.5)/s+.733*h)/.68;return {x:.94*a+.342*b+cx,z:-.342*a+.94*b+cz}}
+function rect(x,y,w,h,c,r=8){g.fillStyle=c;g.beginPath();g.roundRect(x,y,w,h,r);g.fill()}
+function txt(t,x,y,size=14,c=paper,align='center',weight=700){g.fillStyle=c;g.textAlign=align;g.textBaseline='middle';g.font=weight+' '+size+'px Segoe UI, sans-serif';g.fillText(t,x,y)}
+function poly(c,...pts){g.fillStyle=c;g.beginPath();for(let p of pts)g.lineTo(p.x,p.y);g.closePath();g.fill()}
+function line(a,b,c,w){g.beginPath();g.moveTo(a.x,a.y);g.lineTo(b.x,b.y);g.strokeStyle=c;g.lineWidth=w;g.lineCap='round';g.stroke()}
+function dot(p,r,c){g.fillStyle=c;g.beginPath();g.arc(p.x,p.y,r,0,7);g.fill()}
+function box(x,z,h,w,d,l,c){
+ let a=project(x-w/2,z-d/2,h+l),b=project(x+w/2,z-d/2,h+l),e=project(x+w/2,z+d/2,h+l),f=project(x-w/2,z+d/2,h+l)
+ if(l){let down=p=>({x:p.x,y:p.y+s*l*.733}),side=(u,v,k)=>{let arr=[u,v,down(v),down(u)];poly(c,...arr);poly(k,...arr)};side(b,e,'#10122870');side(e,f,'#26123232')}
+ poly(c,a,b,e,f)
+}
+function cube(x,y,r,c){
+ let a={x:x-r,y},b={x,y:y-r*.52},d={x:x+r,y},e={x,y:y+r*.52},f={x,y:y+r*1.55}
+ poly(c,a,b,d,{x:x+r,y:y+r},f,{x:x-r,y:y+r});poly('#ffffff44',a,b,d,e);poly('#15203250',d,e,f,{x:x+r,y:y+r})
+}
+function shadow(x,z,w){let p=project(x+.15,z+.18);g.beginPath();g.ellipse(p.x,p.y,s*w,s*w*.53,0,0,7);g.fillStyle='#24423947';g.fill()}
+function building(b){
+ let {x,z}=b,B=(a,k,h,w,d,l,c)=>box(x+a,z+k,h,w,d,l,c)
+ shadow(x,z,2.45);B(0,0,0,3.9,3.9,.2,'#d7b786')
+ if(!live(b)){for(let j=-1;j<=1;j++)B(j,j%2,.2,.8,1,.5,stone);return}
+ if(b===mine){
+ for(let n=0;n<3;n++)B(-.45,0,.2+n*.08,3-n*.65,3.4-n*.7,.09,['#9a7154','#664d43','#283438'][n])
+ for(let a of [-1.5,.35])for(let k of [-1,1]){B(a,k,.4,.25,.25,2.5,wood);B(a,k,1,.3,.3,.25,stone)}
+ for(let k of [-1,1])B(-.15,k,2.9,3.6,.35,.33,sun)
+ B(.9,0,2.9,.35,2.3,.35,sun);B(.9,0,1,.07,.07,2,ink)
+ for(let j=0;j<5;j++)B(-1.42+j*.49,1.18,2.92,.23,.04,.3,ink)
+ B(.87,0,2.74,.47,.52,.33,stone)
+ B(1,0,.25,1.38,3.5,.48,stone)
+ for(let j=0;j<8;j++)B(1,-1.6+(j+clock%1)*.4,.74,1.35,.06,.04,'#aab4ad')
+ }else if(b===yard){
+ B(0,0,.2,3.7,3.7,.13,stone)
+ for(let a of [-1.8,1.8])for(let k of [-1.8,1.8]){B(a,k,.3,.18,.18,.44,sun)}
+ for(let i=0;i<9;i++){
+ let n=i+layer*9,a=i%3-1,k=Math.floor(i/3)-1
+ B(a,k,.34,.94,.94,.06,plan()[n]!=null?paper:open.includes(n)?'#849c96':'#42595a')
+ if(plan()[n]!=null)B(a,k,.4,.68,.68,.02,colors[plan()[n]]||'#7bdcc1')
+ if(pieces[n]!=null)B(a,k,.41,.84,.84,.85,colors[pieces[n]])
+ }
+ }else if(b===fort){
+ B(0,0,.2,3.1,2.9,1.45,'#aebac0');B(0,0,1.65,3.2,3,.24,stone)
+ for(let a of [-1.28,1.28])for(let k of [-1.16,1.16]){B(a,k,.2,.85,.85,2,'#d3d8cf');B(a,k,2.2,1,1,.32,'#447cc4')}
+ B(0,1.48,.2,.95,.12,1.24,wood);B(0,0,1.9,.1,.1,1.9,ink);B(.55,0,3,1.1,.09,.8,'#479cff')
+ }else{
+ B(0,0,.2,3,2.3,1.74,'#ffe1a1');B(0,1.16,.35,2.65,.1,1.2,wood)
+ for(let j=-3;j<=3;j++){let c=j%2?paper:b.foreign?'#598bec':'#ff6042'
+ for(let k=-2;k<=2;k++)B(j*.5,k*.58,2.1-abs(k)*.18,.505,.61,.36,c)
+ B(j*.5,1.48,1.53,.5,.1,.42,c)}
+ B(0,1.55,.2,3,.56,.6,wood);for(let j=-2;j<=2;j++)B(.54*j,1.55,.8,.45,.45,.42,colors[j+2])
+ }
+}
+function actor(u){
+ let {x,z}=u,p=project(x,z),c=u.enemy?'#ef5046':'#3287f7',q=(a,h)=>project(x+a,z,h)
+ shadow(x,z,.58)
+ if(selected.includes(u)){g.beginPath();g.ellipse(p.x,p.y,s*.72,s*.42,0,0,7);g.strokeStyle=paper;g.lineWidth=3;g.stroke()}
+ if(u.job){
+ for(let i of [-.42,.42])for(let j of [-.36,.36])box(x+i,z+j,0,.34,.23,.4,ink)
+ box(x,z,.32,1.4,.86,.38,u.job==='mine'?sun:'#479fff');box(x-.42,z,.7,.54,.84,.55,paper);box(x-.42,z+.43,.8,.4,.04,.31,stone)
+ if(u.load)box(x+.27,z,.7,.49,.5,.5,colors[u.load.c??Object.values(u.load.parts)[0]])
+ }else{
+ let step=u.path?.length?Math.sin(clock*13)*.14:0
+ for(let i of [-1,1]){line(q(i*(.21+step),0),q(0,.55),ink,.115*s);line(q(0,.9),q(.35*i,.69+step*i),c,.12*s)}
+ line(q(0,.54),q(0,1),c,(u.heavy?.42:.25)*s);dot(q(0,1.31),s*.236,c);dot(q(.07,1.34),.049*s,ink)
+ line(q(.32,.56),q(u.ranged?.91:.54,u.ranged?.94:1.47),u.t?stone:wood,.103*s)
+ if(u.cool>.79&&u.hit)line(q(.4,.9),project(u.hit.x,u.hit.z,.7),sun,3)
+ }
+ if(u.hp<u.max){rect(p.x-16,p.y-s*1.48,32,4,ink);rect(p.x-16,p.y-s*1.48,32*u.hp/u.max,4,red)}
+}
+let scenery=[]
+for(let k=0;k<11025;k++){
+ let p=cell(k),n=(Math.sin(k*17.29)*23454%1+1)%1
+ if(n<.105&&buildings.every(b=>dist(b,p)>3)&& (abs(p.x)>9||abs(p.z)>6))scenery.push({...p,n:n*10})
+}
+function parcel(x,y,p,r){
+ let ks=Object.keys(p.parts).map(Number)
+ if(ks.length===1)return cube(x,y,r,colors[p.parts[ks[0]]])
+ let order=k=>Math.floor(k/9)*6+k%3+Math.floor(k%9/3)
+ for(let k of ks.sort((a,b)=>order(a)-order(b))){
+ let a=k%3-1,b=Math.floor(k%9/3)-1
+ cube(x+(a-b)*r*.54,y+(a+b)*r*.28-Math.floor(k/9)*r*.54,r*.55,colors[p.parts[k]])
+ }
+}
+function world(){
+ s=Math.min(W/24,H/15)*zoom
+ g.fillStyle='#719e89';g.fillRect(0,0,W,H)
+ box(0,0,0,105,105,0,'#a6c777')
+ let visible=p=>{let a=project(p.x,p.z);return a.x>-4*s&&a.x<W+4*s&&a.y>-3*s&&a.y<H+5*s}
+ for(let i=-52.5;i<53;i++){line(project(i,-52.5),project(i,52.5),'#395e4526',1);line(project(-52.5,i),project(52.5,i),'#395e4526',1)}
+ let queue=[]
+ for(let i=0;i<940;i++){
+ let x=((i*1337)%1097)/10.5-52,z=((i*i*79)%1117)/10.7-52
+ if(!visible({x,z}))continue
+ box(x,z,0,.18,.062,0,'#749f54')
+ box(x+.12,z-.1,0,.08,.09,0,i%4?'#c7d977':'#fff2a8')
+ }
+ for(let p of scenery)if(visible(p)&&!tiles[key(p)]){
+ let {x,z,n}=p
+ queue.push([project(x,z).y,()=>{shadow(x,z,.72);if(n<.21)box(x,z,0,.86,.67,.42,'#a1ab95');else{
+ box(x,z,0,.21,.21,.7,wood)
+ for(let i=0;i<3;i++){let w=1.18-i*.26;box(x,z,.47+i*.44*n,w,w,.58*n,['#377854','#4c9557','#72b752'][i])}
+ }}])}
+ for(let t of Object.values(tiles))if(visible(t)){
+ let {x,z,type:i}=t,c=['','#c38957','#858885','#475357',wood,'#a6acb4',stone][i]
+ if(i<4){box(x,z,0,1.01,1.01,0,c);if(i===3)box(x,z,.01,.22,.22,0,sun)}
+ else queue.push([project(x,z).y,()=>{box(x,z,0,.97,.97,1+(i-4)*.3,c);box(x,z,1+(i-4)*.3,.8,.8,.2,paper)}])
+ }
+ let bs=buildings.filter(visible)
+ for(let b of bs)queue.push([project(b.x,b.z).y,()=>building(b)])
+ for(let u of people)if(visible(u))queue.push([project(u.x,u.z).y,()=>actor(u)])
+ queue.sort((a,b)=>a[0]-b[0]).forEach(a=>a[1]())
+ for(let b of bs){
+ let p=project(b.x,b.z+.3),y=p.y+1.56*s
+ rect(p.x-56,y,112,26,live(b)?ink:'#823d31');txt(b.name,p.x,y+13,13)
+ if(b.hp<400)rect(p.x-50,y+23,b.hp/4,3,red)
+ }
+ let p=project(-5,2,1.65)
+ ore.slice(0,3).forEach((c,i)=>{let x=p.x,y=p.y+i*.58*s;cube(x,y,.45*s,colors[c]);targets.push({x,y:y+s*.2,r:s*.45,a:ore,i})})
+ p=project(1.8,1.35,1.1)
+ if(goods.length){parcel(p.x,p.y,goods[0],.59*s);rect(p.x-29,p.y-34,58,20,goods[0].bad?red:mint);txt('×'+goods.length,p.x,p.y-24,13,ink);targets.unshift({x:p.x,y:p.y+s*.27,a:goods,i:0,r:s*.72})}
+ if(tool){let a=cell(key(ground(mouse)));box(a.x,a.z,.05,1,1,0,'#fff9')}
+}
+const within=(p,x,y,w,h)=>p.x>=x&&p.x<x+w&&p.y>=y&&p.y<y+h
+function btn(x,y,w,h,label,fn,c='#325052',sz=14){
+ let hot=within(mouse,x,y,w,h)
+ rect(x,y,w,h,hot?paper:c,7);txt(label,x+w/2,y+h/2,sz,hot||[sun,mint,red,paper].includes(c)?ink:paper)
+ buttons.push({x,y,w,h,fn})
+}
+function menu(t){cancel();panel=t;page=0;itemPage=0}
+function frame(x,y,w,h){rect(x,y+4,w,h,'#162b3240',14);rect(x,y,w,h,ink,14)}
+function diagram(x,y){
+ for(let h=0;h<3;h++)for(let i=0;i<9;i++){
+ let k=i+h*9,a=i%3,b=Math.floor(i/3)
+ g.globalAlpha=open.includes(k)?1:.25
+ cube(x+(a-b)*15,y+(a+b)*8-h*24,14,colors[plan()[k]]||(plan()[k]!=null?mint:open.includes(k)?paper:'#89a8a9'))
+ g.globalAlpha=1
+ }}
+function hud(){
+ frame(16,16,210,58);cube(46,39,15,sun);txt('CUBE WORKS',72,44,20,paper,'left',900)
+ frame(236,16,137,58);txt('$'+money,304,44,23,sun)
+ frame(383,16,350,58)
+ colors.forEach((c,i)=>{cube(403+68*i,40,10,c);txt(price(offer(i),home),431+68*i,45,16)})
+ btn(W-218,17,62,46,session?'Exit':'VR',vr)
+ btn(W-150,17,62,46,rate+'×',()=>rate=rate===1?2:1)
+ btn(W-82,17,64,46,'Ⅱ',()=>menu('Paused'))
+ let x=W-191
+ frame(x,91,175,246);txt('BLUEPRINT  '+(ti+1),x+87,114,14,mint)
+ diagram(x+87,187);btn(x+9,164,28,34,'‹',()=>next(-1));btn(x+138,164,28,34,'›',()=>next(1))
+ txt(slots().length+(slots().length===1?' pc':' pcs')+'   •   '+open.length+'/27 open',x+87,246,13)
+ btn(x+9,264,157,32,'Edit blueprint',()=>menu('Blueprint'),sun)
+ btn(x+9,300,157,29,'Layer '+(layer+1)+' / 3   ›',()=>layer=(layer+1)%3)
+ frame(16,91,169,145);txt('MINE   /   '+ore.length,31,113,13,sun,'left')
+ for(let a of [ore,stock]){
+ let y=a===ore?140:203
+ if(a===stock)txt('DEPOT   /   '+stock.length,31,177,13,mint,'left')
+ colors.forEach((c,i)=>{let k=a.indexOf(i),x=41+i*30;g.globalAlpha=k<0?.26:1;cube(x,y,12,c);g.globalAlpha=1
+ if(k>=0){txt(a.filter(n=>n===i).length,x,y+5,12,ink);targets.unshift({x,y:y+5,r:15,a,i:k})}})
+ }
+ if(goods.length){frame(16,245,169,53);cube(42,265,14,colors[Object.values(goods[0].parts)[0]]);txt((goods[0].bad?'Defect':'Ready')+'  ×'+goods.length,70,272,14,goods[0].bad?red:mint,'left');targets.unshift({x:98,y:271,r:31,a:goods,i:0})}
+ let nav=['Upgrades','Build','Barracks','Markets','Fleet','Home','?']
+ x=W/2-342;frame(x,H-79,684,63)
+ nav.forEach((n,i)=>btn(x+10+i*95,H-69,90,43,i===1&&tool?roads[tool]:n,()=>{if(i===5){cx=0;cz=-.8;zoom=.88}else if(i===1&&tool)tool=0;else menu(n)},i===0?sun:i===1&&tool?mint:'#324e50'))
+ let alert=people.find(u=>u.raid)
+ if(alert)btn(W/2-106,85,212,40,'⚠   RAID   '+wave+'   •   Locate',()=>{cx=alert.x;cz=alert.z},Math.sin(clock*9)>0?sun:red,17)
+ let hint=tool?roads[tool]+'   •   Draw on grid    /    Esc to finish':selected.length?selected.length+' selected   •   Right click to command':goods.length?'Drag the parcel to Exchange to sell':earned?'WASD pan    •    Wheel zoom    •    Drag to select':'Drag a cube from the hoist to the glowing center tile'
+ rect(W/2-209,H-119,418,31,'#183435dd',16);txt(hint,W/2,H-104,14)
+}
+function modal(){
+ rect(0,0,W,H,'#0d1b2b77',0)
+ let x=W/2-300,y=H/2-253
+ if(panel==='Orders'){x=clamp(contextAt.x,15,W-615);y=clamp(contextAt.y,15,H-520)}
+ frame(x,y,600,506);x+=24;y+=24
+ txt(panel,x,y+14,23,paper,'left',800);if(!over)btn(x+507,y-3,45,36,'×',()=>menu(''))
+ y+=56
+ let row=(t,j,f,c)=>btn(x,y+j*46,552,40,t,f,c)
+ let label=(t,j,c=mint)=>txt(t,x,y+j*46+19,15,c,'left')
+ if(panel==='Upgrades'){
+ improvements.forEach((n,i)=>{
+ let v=levels[i],cost=ceil(costs[i]*((i===1||i===2)?1:1.52**v))
+ let max=i===7&&v===5||i===6&&v>=10
+ row(n+'     •     '+(i===7?v+1:i===4?(22*.55**v).toFixed(1)+'% errors':i===6?'×'+(1+.025*v).toFixed(3)+' per cube':v)+'       '+(max?'MAX':'$'+cost),i,()=>{
+ if(i===7&&!live(fort))return toast('Rebuild the barracks first')
+ if(!max&&pay(cost)){levels[i]++;if(i===1||i===2)recruit(n,0,false,yard,i===1?'mine':'trade')}
+ })})
+ row('Expand product slots   →',8,()=>menu('Blueprint'),sun)
+ }else if(panel==='Blueprint'){
+ label('Select a color, then paint an open slot. Buy locked slots with +.',0)
+ ;['Any',...names,'Clear'].forEach((n,j)=>btn(x+j*79,y+43,74,36,n,()=>brush=j-1,brush===j-1?sun:'#325052'))
+ let cost=25+open.length*10
+ for(let h=0;h<3;h++){
+ txt(['Bottom','Middle','Top'][h],x+88+h*186,y+109)
+ for(let i=0;i<9;i++){
+ let k=i+9*h,v=plan()[k],locked=!open.includes(k)
+ btn(x+6+h*186+i%3*55,y+129+Math.floor(i/3)*55,50,50,locked?'+':v==null?'·':v<0?'★':names[v][0],()=>{
+ if(locked){if(pay(cost))open.push(k);return}
+ if(brush===5){if(slots().length===1)return;delete plan()[k]}else plan()[k]=brush
+ resetParts()
+ },locked?'#263e42':colors[v]||(v<0?mint:'#507171'),20)
+ }}
+ label('Slot $'+cost+'     •     ★ accepts any color     •     Auto-saved #'+(ti+1),6.55)
+ btn(x,y+355,170,48,'‹ Previous',()=>next(-1));btn(x+180,y+355,180,48,'Save a copy',()=>{templates.push({...plan()});ti=templates.length-1;resetParts()},sun);btn(x+370,y+355,180,48,'Next ›',()=>next(1))
+ }else if(panel==='Build'){
+ roads.forEach((n,i)=>row(n+'    '+(['','+15%','+30%','+60%','100 HP','250 HP','600 HP',''][i])+'     $'+fees[i]+' / tile',i,()=>{tool=i;menu('')}))
+ }else if(panel==='Barracks'){
+ let list=roster[page];if(itemPage>=list.length)itemPage=0;let off=Math.floor(itemPage/12)*12
+ roster.forEach((a,i)=>btn(x+i*92,y,87,36,'Tier '+(i+1),()=>{page=i;itemPage=0},page===i?sun:'#325052'))
+ label(!live(fort)?'Barracks destroyed':page>levels[7]?'Locked   •   Raise the barracks tier in Upgrades':'Recruit at barracks    /    '+list.length+' types',1)
+ list.slice(off,off+12).forEach((n,i)=>{
+ let cost=25+page*42+(i+off)%6*4
+ btn(x+i%2*278,y+91+Math.floor(i/2)*44,271,39,n+'   $'+cost,()=>{if(live(fort)&&page<=levels[7]&&pay(cost))recruit(n,page)})
+ })
+ btn(x,y+366,270,36,'‹',()=>itemPage=Math.max(0,off-12));btn(x+280,y+366,270,36,'›',()=>itemPage=off+12<list.length?off+12:0)
+ }else if(panel==='Markets'){
+ label('Select a market to visit    /    Live prices include distance bonus',0)
+ colors.forEach((c,i)=>cube(x+222+i*68,y+61,12,c))
+ markets.forEach((m,j)=>{let Y=y+92+54*j;btn(x,Y,180,42,m.name+' +'+round(dist(home,m)*.2)+'%',()=>{cx=m.x;cz=m.z;menu('')})
+ colors.forEach((c,i)=>txt('$'+price(offer(i),m),x+222+i*68,Y+21,16))
+ })
+ label(notice||'Market events will appear here.',8)
+ }else if(panel==='Fleet'){
+ let trucks=people.filter(u=>u.job),list=trucks.slice(page*7,page*7+7)
+ label('Select a vehicle to locate it or set its route.',0)
+ list.forEach((u,i)=>row('#'+(page*7+i+1)+'   '+u.name+'     →    '+(u.job==='mine'?'Assembly':markets[u.to].name)+'    '+ceil(u.hp)+' HP',i+1,()=>{selected=[u];focus=u;cx=u.x;cz=u.z;contextAt={x,y};menu('Orders')}))
+ row(trucks.length>7?'More vehicles':'Purchase vehicles',8,()=>{if(trucks.length>7)page=(page+1)%ceil(trucks.length/7);else menu('Upgrades')})
+ }else if(panel==='Orders'){
+ let soldiers=selected.filter(u=>!u.job),trucks=selected.filter(u=>u.job==='trade'),miners=selected.filter(u=>u.job==='mine'),j=0
+ let cmd=(t,arr,f)=>row(t,j++,()=>{arr.forEach(f);menu('')})
+ if(soldiers.length){
+ label('GARRISON   /   '+soldiers.length,j++)
+ cmd(focus.enemy?'Attack '+focus.name:'Move and guard',soldiers,u=>{u.follow=null;u.attack=focus.enemy?focus:null;u.move=focus.enemy?null:cell(key(focus))})
+ if(focus.job)cmd('Toggle escort   •   '+focus.name,soldiers,u=>{u.move=u.attack=null;u.follow=u.follow===focus?null:focus})
+ else cmd('Stop escort',soldiers,u=>u.follow=null)
+ }
+ if(trucks.length){
+ label('━━━━    MARKET TRUCKS   /   '+trucks.length,j++)
+ if(markets.includes(focus))cmd('Deliver to '+focus.name,trucks,u=>{u.to=markets.indexOf(focus);u.from=-1;u.move=null})
+ row('Configure trade route',j++,()=>menu('Route'))
+ }
+ if(miners.length){label('━━━━    MINING TRUCKS   /   '+miners.length,j++);cmd('Return to mine circuit',miners,u=>u.move=null)}
+ if(miners.length||trucks.length)cmd('Drive here, then resume',selected.filter(u=>u.job),u=>u.move=cell(key(focus)))
+ }else if(panel==='Route'){
+ let p=offer(item)
+ row('Collect   ‹   '+(source?markets[source-1].name:'Assembly')+'   ›',0,()=>source=(source+1)%6)
+ row('Deliver   ‹   '+markets[dest].name+'   ›',1,()=>dest=(dest+1)%5)
+ if(source){
+ row('Buy   ‹   '+Object.values(p.parts).map(c=>names[c]).join(' + ')+'   ›',2,()=>item=(item+1)%10)
+ label('Buy $'+price(p,markets[source-1])+'     →     Sell $'+price(p,markets[dest])+'   •   Prices change in transit',3)
+ }
+ label('Trucks repeat the route and spend from your balance.',5)
+ row('Assign selected trucks',7,()=>{if(source===dest+1)return toast('Choose different markets');for(let u of selected.filter(u=>u.job==='trade'))Object.assign(u,{from:source-1,to:dest,item,move:null});menu('')},sun)
+ }else if(panel==='Structure'){
+ label(focus.name+'   /   '+ceil(focus.hp)+' of 400 HP',0)
+ let cost=ceil((400-focus.hp)*.25)
+ row((live(focus)?'Repair':'Rebuild')+'    $'+cost,1,()=>{if(pay(cost)){focus.hp=400;menu('')}},sun)
+ row('Open '+focus.name,2,()=>menu(focus===yard?'Blueprint':focus===mine?'Upgrades':focus===fort?'Barracks':'Markets'))
+ }else if(panel==='Market news'){label(notice,1);row('View prices',3,()=>menu('Markets'));row('Continue',4,()=>menu(''),sun)
+ }else if(over){label('All buildings lost. Sales $'+earned+'   •   Waves '+wave,1);row('Start over',3,restart,sun)}
+ else{
+ ;['Drag from the hoist or Mine tray to a pale Assembly tile.','Match the blueprint. Wrong placement or color loses 75%.','Drag finished goods onto Exchange. Release to sell.','Buy trucks and an assembler for hands-free production.','Select guards, then right-click a truck to toggle escort.','Click damaged buildings to repair. Defend all four sites.','WASD / middle drag to pan   •   Wheel to zoom   •   Space to pause','VR: point & trigger, squeeze for orders, sticks to move / zoom'].forEach((t,i)=>label(t,i,paper))
+ row('Resume',8,()=>menu(''),sun)
+ }}
+let itemPage=0
+function at(p){return people.find(u=>dist(ground(p,.65),u)<.7)||buildings.find(b=>dist(b,ground(p))<2.4||dist(b,ground(p,1.3))<2||within(p,project(b.x,b.z+.3).x-56,project(b.x,b.z+.3).y+1.56*s,112,26))||ground(p)}
+function press(p,b=0){
+ mouse=p
+ let f=buttons.slice().reverse().find(v=>within(p,v.x,v.y,v.w,v.h))
+ if(drag)cancel();if(panel||b===0&&f){if(f)f.fn();else if(!over)menu('');return}
+ if(b===2){if(selected.length){focus=at(p);contextAt=p;menu('Orders')}else tool=0;return}
+ if(b===1){drag={p,cx,cz,pan:true};return}
+ if(tool){drag={paint:true,last:ground(p)};paint(ground(p));return}
+ let target=targets.find(t=>Math.hypot(t.x-p.x,t.y-p.y)<t.r)
+ if(target){
+ if(target.a===ore&&!live(mine)||target.a===goods&&!live(yard))return
+ drag={a:target.a,v:target.a.splice(target.i,1)[0],i:target.i};return}
+ drag={p}
+}
+function move(p){
+ mouse=p
+ if(drag?.paint){
+ let a=drag.last||ground(p),b=ground(p),n=ceil(dist(a,b)*2)||1
+ for(let i=1;i<=n;i++)paint({x:a.x+(b.x-a.x)*i/n,z:a.z+(b.z-a.z)*i/n})
+ drag.last=b
+ }
+ if(drag?.pan){let a=ground(drag.p),b=ground(p);cx=clamp(drag.cx+a.x-b.x,-52,52);cz=clamp(drag.cz+a.z-b.z,-52,52)}
+}
+function slot(p){let a=ground(p,.42),x=round(a.x),z=round(a.z);return abs(x)<=1&&abs(z)<=1?4+x+z*3+layer*9:-1}
+function marketAt(p){return markets.find(m=>live(m)&&(dist(m,ground(p))<2.5||dist(m,ground(p,1.6))<2.2))}
+function release(p){
+ let d=drag;drag=null
+ if(!d||d.paint||d.pan)return
+ if(d.a){
+ if(d.a===goods){let m=marketAt(p);if(m){sell(d.v,m);return}}
+ else if(snap(slot(p),d.v))return
+ d.a.splice(d.i,0,d.v);return
+ }
+ let w=p.x-d.p.x,h=p.y-d.p.y
+ if(Math.hypot(w,h)>7)selected=people.filter(u=>!u.enemy&&within(project(u.x,u.z,.6),Math.min(p.x,d.p.x),Math.min(p.y,d.p.y),abs(w),abs(h)))
+ else{
+ let u=at(p);selected=people.includes(u)&&!u.enemy?[u]:[]
+ if(buildings.includes(u)){focus=u;menu(u.foreign?'Markets':'Structure')}
+ }
+}
+function cancel(){if(drag?.a)drag.a.splice(drag.i,0,drag.v);drag=null}
+function overlay(){
+ if(drag?.a){
+ let {x,y}=mouse
+ if(drag.a===goods){
+ let m=marketAt(mouse);parcel(x,y-17,drag.v,23)
+ if(m){rect(x-94,y-84,188,42,ink);txt(m.name+'   $'+price(drag.v,m),x,y-63,17,sun)}
+ }else{
+ let i=slot(mouse),v=i%9
+ if(i>=0)box(v%3-1,Math.floor(v/3)-1,.45,.99,.99,.1,open.includes(i)?mint:red)
+ cube(x,y-15,21,colors[drag.v])
+ }
+ }else if(drag?.p&&!drag.pan){g.strokeStyle=paper;g.lineWidth=2;g.strokeRect(drag.p.x,drag.p.y,mouse.x-drag.p.x,mouse.y-drag.p.y)}
+ if(performance.now()<until){rect(W/2-205,75,410,35,ink);txt(msg,W/2,92,15,sun)}
+ if(session)dot(mouse,6,paper)
+}
+const point=e=>({x:e.clientX*W/canvas.clientWidth,y:e.clientY*H/canvas.clientHeight})
+canvas.onpointerdown=e=>{canvas.setPointerCapture(e.pointerId);press(point(e),e.button)}
+canvas.onpointermove=e=>move(point(e));canvas.onpointerup=e=>release(point(e));canvas.onpointercancel=cancel
+canvas.oncontextmenu=e=>e.preventDefault()
+canvas.onwheel=e=>zoom=clamp(zoom*Math.exp(-e.deltaY*.001),.28,2.65)
+onkeydown=e=>{keys[e.code]=1;if(e.repeat||over)return
+ if(e.code==='Escape'){cancel();menu('');tool=0;selected=[]}
+ if(e.code==='Space'){cancel();menu(panel?'':'Paused')}
+ if(drag)return;if(!panel&&e.code==='ArrowRight')next(1)
+ if(!panel&&e.code==='ArrowLeft')next(-1)}
+onkeyup=e=>keys[e.code]=0;onblur=()=>{keys={};if(!session)cancel()}
+let prev=0,saveAt=0
+function draw(t){
+ let dt=clamp((t-prev)/1000,0,.08);prev=t
+ let scale=Math.max(1,1024/innerWidth,640/innerHeight)
+ W=session?1440:round(innerWidth*scale);H=session?900:round(innerHeight*scale)
+ if(canvas.width!==W||canvas.height!==H){canvas.width=W;canvas.height=H}
+ if(!panel&&!over&&!drag?.a){
+ let speed=dt*10/zoom
+ cx=clamp(cx+speed*((keys.KeyD||0)-(keys.KeyA||0)),-52,52);cz=clamp(cz+speed*((keys.KeyS||0)-(keys.KeyW||0)),-52,52)
+ tick(dt*rate)
+ if(t>saveAt){saveAt=t+10000;save()}
+ }
+ if(over)panel='Town lost'
+ buttons=[];targets=[];world();hud()
+ if(panel){buttons=[];modal()}
+ overlay()
+}
+function save(){
+ if(drag?.a||over)return
+ try{localStorage.cubeFrontier=JSON.stringify({clock,money,earned,raid,eventAt,ambush,wave,tiles,ore,stock,pieces,goods,templates,ti,open,layer,levels,buildings,people:people.map(({hit,path,goal,rev,attack,follow,...u})=>({...u,escort:people.indexOf(follow)}))})}catch{}
+}
+function restart(){try{localStorage.removeItem('cubeFrontier')}catch{}location.reload()}
+try{
+ let data=JSON.parse(localStorage.cubeFrontier||'null')
+ if(data){
+ ;({clock,money,earned,raid,eventAt,ambush,wave,tiles,ore,stock,pieces,goods,templates,ti,open,layer,levels,people}=data)
+ buildings.forEach((b,i)=>Object.assign(b,data.buildings[i]))
+ people.forEach(u=>u.follow=people[u.escort])
+ }
+}catch{}
+onpagehide=()=>{cancel();save()}
+function frameLoop(t){if(!session)draw(t);requestAnimationFrame(frameLoop)}
+requestAnimationFrame(frameLoop)
+// A binocular WebXR display with controller ray intersections in local space.
+async function vr(){
+ if(session)return session.end()
+ if(!navigator.xr)return toast('Open the HTTPS game in Quest Browser')
+ try{
+ let xr=await navigator.xr.requestSession('immersive-vr'),gl=document.createElement('canvas').getContext('webgl2',{xrCompatible:true})
+ session=xr;xr.onend=()=>{session=null;cancel()}
+ let layerXR=new XRWebGLLayer(xr,gl),space=await xr.requestReferenceSpace('local')
+ xr.updateRenderState({baseLayer:layerXR})
+ let program=gl.createProgram()
+ function shader(type,src){let sh=gl.createShader(type);gl.shaderSource(sh,src);gl.compileShader(sh);if(!gl.getShaderParameter(sh,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(sh));gl.attachShader(program,sh)}
+ shader(gl.VERTEX_SHADER,'#version 300 es\nuniform mat4 P,V;out vec2 uv;void main(){uv=vec2(gl_VertexID&1,gl_VertexID>>1);gl_Position=P*V*vec4((uv-0.5)*vec2(2.56,-1.6)+vec2(0.,-0.15),-1.85,1.);}')
+ shader(gl.FRAGMENT_SHADER,'#version 300 es\nprecision mediump float;in vec2 uv;uniform sampler2D tex;out vec4 color;void main(){color=texture(tex,uv);}')
+ gl.linkProgram(program);gl.useProgram(program);gl.bindTexture(gl.TEXTURE_2D,gl.createTexture());gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR)
+ let active=null
+ function aim(f,u){
+ let m=f.getPose(u.targetRaySpace,space)?.transform.matrix;if(!m||m[10]<=0)return
+ let d=(m[14]+1.85)/m[10]
+ return {x:W*(.5+(m[12]-d*m[8])/2.56),y:H*(.5-(m[13]-d*m[9]+.15)/1.6)}
+ }
+ xr.onselectstart=e=>{active=e.inputSource;let p=aim(e.frame,active);if(p)press(p)}
+ xr.onselectend=e=>{release(mouse);active=null}
+ xr.onsqueezestart=e=>{let p=aim(e.frame,e.inputSource);if(p)press(p,2)}
+ function render(t,f){
+ let pose=f.getViewerPose(space);xr.requestAnimationFrame(render);if(!pose)return
+ let sources=Array.from(xr.inputSources),hand=active||sources.find(u=>u.handedness==='right')||sources[0]
+ if(hand){let p=aim(f,hand);if(p)move(p)}
+ for(let u of sources){let a=u.gamepad?.axes;if(!a||panel)continue
+ if(u.handedness==='left'){cx=clamp(cx+(a[2]||0)*.13/zoom,-52,52);cz=clamp(cz+(a[3]||0)*.13/zoom,-52,52)}
+ else zoom=clamp(zoom*(1-(a[3]||0)*.021),.28,2.65)}
+ draw(t);gl.bindFramebuffer(gl.FRAMEBUFFER,layerXR.framebuffer);gl.clearColor(.03,.09,.1,1);gl.clear(gl.COLOR_BUFFER_BIT)
+ gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,canvas)
+ for(let view of pose.views){let v=layerXR.getViewport(view);gl.viewport(v.x,v.y,v.width,v.height);gl.uniformMatrix4fv(gl.getUniformLocation(program,'P'),false,view.projectionMatrix);gl.uniformMatrix4fv(gl.getUniformLocation(program,'V'),false,view.transform.inverse.matrix);gl.drawArrays(gl.TRIANGLE_STRIP,0,4)}
+ }
+ xr.requestAnimationFrame(render)
+ }catch(e){session?.end();toast('VR unavailable: '+e.message.slice(0,38))}
+}
+</script></html>
