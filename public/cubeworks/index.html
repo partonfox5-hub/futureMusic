@@ -148,15 +148,69 @@ function walk(u,b,dt){
  if(f===1)u.path.pop()
  return false
 }
+let swings=[],impacts=[],battle=null
 function strike(u,b){
  if(u.cool>0)return
- u.cool=.95;b.hp=Math.max(0,b.hp-u.damage);u.hit=b
+ let d=dist(u,b),ranged=u.ranged&&d>1.25
+ u.cool=.95;u.hit=b;u.facing=b.x>=u.x?1:-1
+ swings.push({x:u.x,z:u.z,target:b,enemy:u.enemy,ranged,damage:u.damage,start:clock,duration:ranged?clamp(d/16,.17,.42):.14})
+}
+function resolveCombat(){
+ swings=swings.filter(a=>{
+ let b=a.target
+ if(!live(b)||b.type&&tiles[key(b)]!==b)return false
+ if(clock-a.start<a.duration)return true
+ let amount=Math.min(b.hp,a.damage)
+ b.hp-=amount;b.flash=clock+.18
+ impacts.push({x:b.x,z:b.z,h:b.prices?2:b.type?1:1.15,start:clock,amount,enemy:a.enemy,dead:!b.hp,offset:(impacts.length%3-1)*14})
+ if(a.enemy)battle={x:b.x,z:b.z,name:b.name||'Wall',until:clock+3,dead:!b.hp}
  if(!b.hp&&b.type){delete tiles[key(b)];rev++}
  if(!b.hp&&base.includes(b))toast(b.name+' razed! Click ruins to rebuild')
+ else if(!b.hp&&b.job)toast(b.name+' lost in combat')
+ return false
+ })
+ impacts=impacts.filter(v=>clock-v.start<.86)
+}
+function combatFX(){
+ for(let u of selected)if(u.attack&&live(u.attack)){
+ let a=project(u.x,u.z,.1),b=project(u.attack.x,u.attack.z,.1)
+ g.save();g.setLineDash([5,7]);g.lineDashOffset=-clock*20;line(a,b,'#ffedb799',2);g.restore()
+ g.beginPath();g.ellipse(b.x,b.y,.76*s,.43*s,0,0,7);g.lineWidth=3;g.strokeStyle='#ff4e38';g.stroke()
+ }
+ for(let a of swings){
+ let b=a.target,t=clamp((clock-a.start)/a.duration,0,1),c=a.enemy?'#ff643e':'#72eaff'
+ let A=project(a.x,a.z,1),B=project(b.x,b.z,b.prices?1.6:.9)
+ if(a.ranged){
+ let point=f=>({x:A.x+(B.x-A.x)*f,y:A.y+(B.y-A.y)*f-s*.52*Math.sin(f*Math.PI)})
+ let p=point(t);line(point(Math.max(0,t-.32)),p,c,5);line(point(Math.max(0,t-.19)),p,paper,2);dot(p,4,paper)
+ }else{
+ let angle=Math.atan2(B.y-A.y,B.x-A.x)+2*t-1
+ g.beginPath();g.arc(A.x,A.y,Math.max(10,Math.min(s,Math.hypot(B.x-A.x,B.y-A.y))),angle-1.1,angle)
+ g.strokeStyle=c;g.lineWidth=5;g.stroke();g.strokeStyle=paper;g.lineWidth=2;g.stroke()
+ }
+ }
+ for(let a of impacts){
+ let t=(clock-a.start)/.86,p=project(a.x,a.z,a.h),c=a.enemy?'#ff7756':'#ffe074'
+ g.save();g.globalAlpha=Math.min(1,(1-t)*3)
+ if(t<.14)dot(p,(1-t/.14)*s*.35,paper)
+ if(t<.52){
+ let count=a.dead?15:7
+ for(let i=0;i<count;i++){
+ let r=(a.dead?2.6:1.45)*t*s*(1+i%3*.22),theta=i*6.283/count
+ let q=f=>({x:p.x+Math.cos(theta)*r*f,y:p.y+Math.sin(theta)*r*f+s*t*t})
+ line(q(.62),q(1),i%2?c:paper,3)
+ }
+ }
+ let x=p.x+a.offset,y=p.y-14-s*t*1.5
+ txt('−'+a.amount,x+1,y+2,18,ink);txt('−'+a.amount,x,y,18,c)
+ if(a.dead){rect(x-34,y-31,68,20,ink);txt(a.enemy?'LOST':'DOWN',x,y-21,12,c)}
+ g.restore()
+ }
 }
 function offer(i){if(i>=10)return product(Object.values(catalog)[i-10].parts,false,0);return product(i<5?{4:i}:{3:i-5,4:(i-4)%5},false,i<5?0:1)}
 function tick(dt){
  clock+=dt
+ resolveCombat()
  if(clock>=supplyAt){supplyAt=clock+30;supply()}
  if((lastMine-=dt)<=0&&ore.length<9&&live(mine)){ore.push(rand(5));lastMine=4/(1+levels[0]*.45)}
  if(levels[3]&&live(yard)&&(lastAuto-=dt)<=0){
@@ -259,7 +313,13 @@ function building(b){
  }
 }
 function actor(u){
- let {x,z}=u,p=project(x,z),c=u.enemy?'#ef5046':'#3287f7',q=(a,h)=>project(x+a,z,h)
+ let {x,z}=u
+ if(u.hit&&u.cool>.63){
+ let d=dist(u,u.hit)||1,f=(u.ranged?-.13:.32)*Math.sin((.95-u.cool)*Math.PI/.32)
+ x+=(u.hit.x-u.x)*f/d;z+=(u.hit.z-u.z)*f/d
+ }
+ if(u.flash>clock)x+=.085*Math.sin((u.flash-clock)*55)
+ let p=project(x,z),c=u.enemy?'#ef5046':'#3287f7',q=(a,h)=>project(x+a,z,h)
  shadow(x,z,.58)
  if(selected.includes(u)){g.beginPath();g.ellipse(p.x,p.y,s*.72,s*.42,0,0,7);g.strokeStyle=paper;g.lineWidth=3;g.stroke()}
  if(u.job){
@@ -270,9 +330,11 @@ function actor(u){
  rect(a.x-51,a.y-12,102,24,ink)
  txt(u.returning?'Returning':markets[u.to].name,a.x,a.y,12,mint)
  }
+ if(u.flash>clock)box(x,z,.72,1.36,.86,.16,paper)
  if(u.load)box(x+.27,z,.7,.49,.5,.5,colors[u.load.c??Object.values(u.load.parts)[0]])
  }else{
  let moving=u.moving>clock,step=moving?Math.sin(u.stride):0,dir=u.facing||1
+ if(u.flash>clock)c=paper
  let lift=moving?abs(step)*.09:Math.sin(clock*3+x)*.023,swing=Math.max(0,u.cool-.55)*2.5
  let hip=q(0,.56+lift),neck=q(dir*.05,1+lift)
  for(let i of [-1,1]){
@@ -285,9 +347,9 @@ function actor(u){
  if(i===dir)line(hand,q(dir*(u.ranged?.94:.58+swing*.45)-step*.24,(u.ranged?.95:1.52)-swing*.55+lift),u.t?stone:wood,.1*s)
  }
  line(hip,neck,c,(u.heavy?.42:.25)*s);dot(q(dir*.07,1.29+lift),s*.236,c);dot(q(dir*.18,1.33+lift),.049*s,ink)
- if(u.cool>.79&&u.hit)line(q(.4,.9),project(u.hit.x,u.hit.z,.7),sun,3)
+
  }
- if(u.hp<u.max){rect(p.x-16,p.y-s*1.48,32,4,ink);rect(p.x-16,p.y-s*1.48,32*u.hp/u.max,4,red)}
+ if(u.hp<u.max||u.enemy||u.cool>0){rect(p.x-16,p.y-s*1.48,32,4,ink);rect(p.x-16,p.y-s*1.48,32*u.hp/u.max,4,u.enemy?red:mint)}
 }
 let scenery=[]
 for(let k=0;k<span*span;k++){
@@ -334,7 +396,7 @@ function world(){
  queue.sort((a,b)=>a[0]-b[0]).forEach(a=>a[1]())
  for(let b of bs){
  let p=project(b.x,b.z+.3),y=p.y+1.56*s
- rect(p.x-56,y,112,26,live(b)?ink:'#823d31');txt(b.name,p.x,y+13,13)
+ rect(p.x-56,y,112,26,b.flash>clock?red:live(b)?ink:'#823d31');txt(b.name,p.x,y+13,13)
  if(b.hp<400)rect(p.x-50,y+23,b.hp/4,3,red)
  }
  let p=project(mine.x+1,mine.z,1.65)
@@ -410,7 +472,10 @@ function hud(){
  buttons.push({x:mapX,y:mapY,w:175,h:134,fn:()=>{cx=clamp((mouse.x-mapX-87)/.29,-edge,edge);cz=clamp((mouse.y-mapY-67)/.226,-edge,edge)}})
  base.forEach((b,i)=>btn(16+i%2*86,312+Math.floor(i/2)*36,82,31,b.name,()=>{cx=b.x;cz=b.z},live(b)?'#325052':red,12))
  let alert=people.find(u=>u.raid)
- if(alert)btn(W/2-106,85,212,40,'⚠   RAID   '+wave+'   •   Locate',()=>{cx=alert.x;cz=alert.z},Math.sin(clock*9)>0?sun:red,17)
+ if(battle&&battle.until>clock){
+ let a=battle
+ btn(W/2-145,85,290,40,a.name+(a.dead?' lost':' under attack')+'   •   Locate',()=>{cx=a.x;cz=a.z},red,15)
+ }else if(alert)btn(W/2-106,85,212,40,'⚠   RAID   '+wave+'   •   Locate',()=>{cx=alert.x;cz=alert.z},Math.sin(clock*9)>0?sun:red,17)
  let hint=tool?roads[tool]+'   •   Draw on grid    /    Esc to finish':selected.length?selected.length+' selected   •   Right click to command':goods.length?'Drag Ready to a truck • Fleet sets destination':earned?'WASD pan    •    Wheel zoom    •    Drag to select':'Drag a Mine cube to the glowing center tile'
  rect(W/2-209,H-119,418,31,'#183435dd',16);txt(hint,W/2,H-104,14)
 }
@@ -612,7 +677,7 @@ function press(p,b=0){
  if(focus.enemy&&u.job)continue
  u.follow=null;u.attack=focus.enemy?focus:null;u.move=focus.enemy?null:cell(key(focus));u.goal=null
  }
- toast(focus.enemy?'Attack '+focus.name:'Moving');return
+ if(!focus.enemy)toast('Moving');return
  }
  contextAt=p;menu('Orders');return
  }
@@ -670,7 +735,7 @@ function overlay(){
  cube(x,y-15,21,colors[drag.v])
  }
  }else if(drag?.p&&!drag.pan){g.strokeStyle=paper;g.lineWidth=2;g.strokeRect(drag.p.x,drag.p.y,mouse.x-drag.p.x,mouse.y-drag.p.y)}
- if(performance.now()<until){rect(W/2-205,75,410,35,ink);txt(msg,W/2,92,15,sun)}
+ if(performance.now()<until&&!(battle?.until>clock&&!panel)){rect(W/2-205,75,410,35,ink);txt(msg,W/2,92,15,sun)}
  if(session)dot(mouse,6,paper)
 }
 const point=e=>({x:e.clientX*W/canvas.clientWidth,y:e.clientY*H/canvas.clientHeight})
@@ -697,7 +762,7 @@ function draw(t){
  if(t>saveAt){saveAt=t+10000;save()}
  }
  if(over)panel='Town lost'
- buttons=[];targets=[];world();hud();tooltip()
+ buttons=[];targets=[];world();combatFX();hud();tooltip()
  if(panel){buttons=[];modal()}
  overlay()
 }
