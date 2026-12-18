@@ -290,7 +290,7 @@ function hud(){
  colors.forEach((c,i)=>{let k=a.indexOf(i),x=41+i*30;g.globalAlpha=k<0?.26:1;cube(x,y,12,c);g.globalAlpha=1
  if(k>=0){txt(a.filter(n=>n===i).length,x,y+5,12,ink);targets.unshift({x,y:y+5,r:15,a,i:k})}})
  }
- if(goods.length){frame(16,245,169,53);cube(42,265,14,colors[Object.values(goods[0].parts)[0]]);txt((goods[0].bad?'Defect':'Ready')+'  ×'+goods.length,70,272,14,goods[0].bad?red:mint,'left');targets.unshift({x:98,y:271,r:31,a:goods,i:0})}
+ if(goods.length){frame(16,245,169,53);cube(42,265,14,colors[Object.values(goods[0].parts)[0]]);txt((goods[0].bad?'Defect':'Ready')+'  ×'+goods.length,70,272,14,goods[0].bad?red:mint,'left');targets.unshift({x:16,y:245,w:169,h:53,a:goods,i:0})}
  let nav=['Upgrades','Build','Barracks','Markets','Fleet','Home','?']
  x=W/2-342;frame(x,H-79,684,63)
  nav.forEach((n,i)=>btn(x+10+i*95,H-69,90,43,i===1&&tool?roads[tool]:n,()=>{if(i===5){cx=0;cz=-.8;zoom=.88}else if(i===1&&tool)tool=0;else menu(n)},i===0?sun:i===1&&tool?mint:'#324e50'))
@@ -402,7 +402,7 @@ function press(p,b=0){
  if(b===2){if(selected.length){focus=at(p);contextAt=p;menu('Orders')}else tool=0;return}
  if(b===1){drag={p,cx,cz,pan:true};return}
  if(tool){drag={paint:true,last:ground(p)};paint(ground(p));return}
- let target=targets.find(t=>Math.hypot(t.x-p.x,t.y-p.y)<t.r)
+ let target=targets.find(t=>t.w?within(p,t.x,t.y,t.w,t.h):Math.hypot(t.x-p.x,t.y-p.y)<t.r)
  if(target){
  if(target.a===ore&&!live(mine)||target.a===goods&&!live(yard))return
  drag={a:target.a,v:target.a.splice(target.i,1)[0],i:target.i};return}
@@ -510,12 +510,13 @@ async function vr(){
  gl.linkProgram(program);gl.useProgram(program);gl.bindTexture(gl.TEXTURE_2D,gl.createTexture());gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR)
  let active=null
  function aim(f,u){
- let m=f.getPose(u.targetRaySpace,space)?.transform.matrix;if(!m||m[10]<=0)return
+ let m=f.getPose(u.targetRaySpace,space)?.transform.matrix;if(!m||m[10]<=0||m[14]<=-1.85)return
  let d=(m[14]+1.85)/m[10]
  return {x:W*(.5+(m[12]-d*m[8])/2.56),y:H*(.5-(m[13]-d*m[9]+.15)/1.6)}
  }
- xr.onselectstart=e=>{active=e.inputSource;let p=aim(e.frame,active);if(p)press(p)}
- xr.onselectend=e=>{release(mouse);active=null}
+ xr.onselectstart=e=>{if(active)return;let p=aim(e.frame,e.inputSource);if(p){active=e.inputSource;press(p)}}
+ xr.onselectend=e=>{if(active!==e.inputSource)return;let p=aim(e.frame,active);active=null;if(p)release(p);else cancel()}
+ xr.oninputsourceschange=e=>{if(active&&Array.from(e.removed).includes(active)){active=null;cancel()}}
  xr.onsqueezestart=e=>{let p=aim(e.frame,e.inputSource);if(p)press(p,2)}
  function render(t,f){
  let pose=f.getViewerPose(space);xr.requestAnimationFrame(render);if(!pose)return
