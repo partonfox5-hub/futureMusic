@@ -12,6 +12,179 @@ let tiles={},people=[],ore=[0,1,2,4,3],stock=[],pieces={},goods=[],templates=[{4
 const plan=()=>templates[ti],slots=()=>Object.keys(plan()).map(Number),missing=()=>slots().filter(i=>pieces[i]==null),live=o=>o.hp>0,toast=t=>{msg=t;until=performance.now()+2600},pay=n=>{if(money<n){toast('Need $'+(n-money)+' more');return false}money-=n;return true}
 let catalog={},listing=0,supplyAt=30
 const signature=parts=>JSON.stringify(parts)
+
+// Trade nations, district surveys and production
+const flags=['#278cff','#ff5548','#ae59fc','#ffac21'],banners=['You','Cinder','Iris','Saffron']
+const interests=['🎵 Music','⚽ Sports','🎮 Games','🌱 Garden','📚 Books','🍳 Cooking','🎨 Art','🏕 Outdoors','🚲 Cycling','📷 Photos','🔧 Crafts','🔭 Science']
+const adjectives='Bold Cozy Brisk Clever Sleek Wild Calm Playful Rugged Elegant Bright Curious Retro Daring Quiet Fresh Cosmic Classic Tiny Deluxe'.split(' ')
+const segments=[interests,adjectives,['Under 18','18–24','25–39','40–54','55–69','70+'],['Primary','Secondary','Trade school','College','Graduate'], 'Farmer Miner Teacher Engineer Nurse Artist Pilot Cook Driver Mechanic Architect Doctor Carpenter Scientist Designer Writer Merchant Builder Lawyer Programmer'.split(' ')]
+const categories=['Hobbies','Adjectives','Age','Education','Occupation']
+let nations=[],districts=[],research={},district=0,agencyTab=0,editing=false,job=null,fx=[],sound=null
+const team=o=>o.owner??(o.enemy?-1:0),flag=o=>flags[team(o)]||red
+const agency=id=>buildings.find(b=>b.media&&team(b)===id)
+const online=id=>agency(id)?.hp>0
+const zone=p=>clamp(Math.floor((p.x+262.5)/52.5),0,9)+10*clamp(Math.floor((p.z+262.5)/52.5),0,9)
+const districtName=i=>String.fromCharCode(65+i%10)+(1+Math.floor(i/10))
+const territory=(p,id=0)=>inside(p)&&dist(nations[id],p)<=nations[id].radius&&!nations.some(n=>n.id!==id&&dist(n,p)<=n.radius&&dist(n,p)<dist(nations[id],p))
+const addSite=(p,id,extra)=>{let b={x:p.x,z:p.z,owner:id,enemy:!!id,hp:400,max:400,...extra};buildings.push(b);return b}
+const site=(id,kind)=>buildings.find(b=>b.owner===id&&b.kind===kind)
+const reachCost=n=>70+3*(n.radius-24)
+function expand(n){n.radius+=12}
+function establish(){
+ districts=Array.from({length:100},()=>({pop:500+rand(9501),traits:segments.map(a=>rand(a.length))}))
+ let count=1+rand(3)
+ nations=[{id:0,x:0,z:0,radius:24,brand:levels[6],market:0}]
+ for(let id=1;id<=count;id++){
+ let options=markets.slice(1).filter(m=>!nations.some(n=>n.market===markets.indexOf(m)))
+ let score=m=>Math.min(...nations.map(n=>dist(n,m)))
+ let M=options.sort((a,b)=>score(b)-score(a))[0],dir=M.x>0?-1:1
+ let n={id,x:M.x+dir*12,z:M.z,radius:24,market:markets.indexOf(M),cash:90,brand:0,goods:[],raw:[0,1,2,3,4],speed:0,rigs:0,tier:0,open:[4],next:clock+3,raid:clock+180+rand(90),tech:0}
+ nations.push(n);M.banner=id
+ let field=addSite(n,id,{kind:'yard',name:'Assembly'})
+ let shaft=addSite({x:n.x+dir*10,z:n.z+4},id,{kind:'mine',name:'Hoist',bin:[],starter:true})
+ let barracks=addSite({x:n.x,z:n.z-10},id,{kind:'fort',name:'Barracks'})
+ for(let name of ['Archer','Clubman','Market truck'])npcUnit(n,name,name==='Market truck'?'trade':'',field)
+ }
+ for(let e of Object.values(catalog)){e.first??=0;e.makers??={0:{made:1,sales:[],tags:[[],[]],name:''}}}
+}
+function unitsTrading(id){return people.filter(v=>v.owner===id&&v.job==='trade'&&live(v)).length}
+function npcUnit(n,name,role,p,t=0){
+ recruit(name,t,true,p,role)
+ Object.assign(people.at(-1),{owner:n.id,to:n.market})
+}
+function marketShares(e,m){
+ let i=markets.indexOf(m),total=0
+ let rows=Object.entries(e.makers||{}).map(([key,v])=>{
+ let id=+key,weight=(v.made+(v.sales[i]||0)*2)*(online(id)?1+nations[id].brand*.35:1)
+ total+=weight;return {id,weight}
+ })
+ return rows.map(a=>({...a,share:a.weight/total}))
+}
+function brandFactor(f){
+ return f>.99?3.3:f>=.91?2.7:f>=.86?2.2:f>=.81?1.8:f>=.71?1.5:f>=.61?1.25:f>.50?1.1:1
+}
+function demand(e,m,id){
+ let v=e.makers[id],dims=Object.keys(e.parts).length,cs=Object.values(e.parts),palette=new Set(cs).size
+ if(!v)return 1
+ let tags=online(id)?v.tags:[[],[]],match=d=>{
+ let [h,a,y,l,o]=d.traits
+ return .84+(tags[0].includes(h)?.36:0)+(tags[1].includes(a)?.26:0)
+ +((dims+palette)%6===y?.14:0)+((dims-1)%5===l?.12:0)+((cs.reduce((a,b)=>a+b,0)+dims*3)%20===o?.21:0)
+ }
+ let sum=0,pop=0
+ for(let d of districts){sum+=d.pop*match(d);pop+=d.pop}
+ let local=districts[zone(m)]
+ return .7*match(local)+.3*sum/pop
+}
+function modifier(p,m){
+ let e=catalog[signature(p.parts)],id=p.owner||0
+ if(!e?.makers?.[id])return 1
+ let f=marketShares(e,m).find(a=>a.id===id).share
+ return brandFactor(f)*demand(e,m,id)
+}
+function startBatch(parts,id,wrong=0){
+ let units=Object.values(parts),first=catalog[signature(parts)]?.first===id
+ let total=(1+units.length*.85+(new Set(units).size-1)*1.2)/((first?1.25:1)*(1+.4*(id?nations[id].speed:levels[5])))
+ return {parts:{...parts},id,wrong,total,left:total}
+}
+function finish(j){
+ let e=register(j.parts),id=j.id
+ e.first??=id;e.makers??={}
+ let v=e.makers[id]??={made:0,sales:[],tags:[[],[]],name:''}
+ v.made++
+ let p={...product(j.parts,!!j.wrong,0),wrong:j.wrong,owner:id}
+ if(id){nations[id].goods.push(p);return}
+ goods.push(p);listing=Object.keys(catalog).indexOf(signature(j.parts))
+ beep(860,.15);toast((e.first===0&&v.made===1?'Invented! +25% speed':'Ready')+' • '+(j.wrong?'−'+round(discount(p)*100)+'% • ':'')+'Load a truck')
+}
+function assemble(){
+ if(job||!live(yard)||Object.keys(pieces).length!==slots().length)return
+ job=startBatch(pieces,0,slots().filter(k=>pieces[k]==null||plan()[k]>=0&&plan()[k]!==pieces[k]).length)
+ beep(420,.12)
+}
+function progress(dt){
+ if(job&&live(yard)&&(job.left-=dt)<=0){finish(job);job=null;pieces={};layer=Math.floor(slots()[0]/9)}
+ for(let n of nations.slice(1))rival(n,dt)
+}
+function rival(n,dt){
+ let field=site(n.id,'yard'),fortress=site(n.id,'fort'),shaft=site(n.id,'mine'),market=markets[n.market]
+ if(n.job&&live(field)&&(n.job.left-=dt)<=0){finish(n.job);n.job=null}
+ if(clock<n.next)return
+ n.next=clock+1.5
+ let buy=cost=>{if(n.cash<cost)return false;n.cash-=cost;return true}
+ let units=people.filter(u=>u.owner===n.id&&live(u))
+ for(let b of buildings.filter(b=>b.owner===n.id&&!live(b)))if(buy(100))b.hp=400
+ if(!live(field))return
+ if(!units.some(u=>u.job==='trade')&&buy(115))npcUnit(n,'Market truck','trade',field)
+ if(live(shaft)&&shaft.bin.length)n.raw.push(shaft.bin.shift())
+ if(!n.job&&n.raw.length&&n.goods.length<5){
+ let available=parts=>{let bag=n.raw.slice();return Object.keys(parts).every(k=>{let i=bag.indexOf(parts[k]);if(i<0||!n.open.includes(+k))return false;bag.splice(i,1);return true})}
+ let choices=Object.values(catalog).filter(e=>available(e.parts))
+ let parts={}
+ if(choices.length&&R()<.55)parts=pick(choices).parts
+ else for(let k of n.open.slice(0,Math.min(n.raw.length,1+rand(n.open.length))))parts[k]=n.raw[Object.keys(parts).length]
+ for(let c of Object.values(parts))n.raw.splice(n.raw.indexOf(c),1)
+ n.job=startBatch(parts,n.id)
+ }
+ if(n.open.length===1&&buy(35))n.open.push(3)
+ if(!agency(n.id)&&buy(90))addSite({x:n.x,z:n.z+8},n.id,{name:'Media Agency',media:true})
+ if(!agency(n.id))return
+ if(online(n.id)){
+ n.known??=[]
+ if(n.known.length<5&&buy([22,22,14,14,18][n.known.length]))n.known.push(districts[zone(market)].traits[n.known.length])
+ for(let e of Object.values(catalog)){
+ let v=e.makers[n.id]
+ if(v&&!v.name){v.name=banners[n.id]+' '+(1+rand(999));v.tags=[[rand(12),rand(12)],[rand(20),rand(20)]]}
+ if(v)for(let k of [0,1])if(n.known[k]!=null)v.tags[k][0]=n.known[k]
+ }
+ if(n.brand<10&&n.cash>280&&buy(ceil(170*1.52**n.brand)))n.brand++
+ }
+ if(n.goods.length>=2&&units.filter(a=>a.job==='trade').length<3&&buy(115))npcUnit(n,'Market truck','trade',field)
+ if(n.open.length<27&&(n.open.length<4||n.brand||n.cash>380)&&buy(25+10*n.open.length)){
+ let options=Object.values(catalog).flatMap(e=>Object.keys(e.parts).map(Number)).filter(k=>!n.open.includes(k))
+ n.open.push(options.length?pick(options):[5,13,1,7,...Array.from({length:27},(_,i)=>i)].find(i=>!n.open.includes(i)))
+ }
+ if(!site(n.id,'outpost')&&n.cash>=160){
+ let p=deposits.find(v=>footprint(v).every(q=>territory(q,n.id)&&!tiles[key(q)])&&buildings.every(b=>dist(b,v)>5))
+ if(p&&buy(160)){
+ let m=addSite(p,n.id,{kind:'outpost',oreTypes:survey(p).oreTypes,bin:[],name:'Mine'})
+ npcUnit(n,'Mining truck','mine',field)
+ }
+ }
+ if(n.cash>=80&&(!n.paved||!n.walled)){
+ let dir=Math.sign(market.x-n.x)
+ if(!n.paved){
+ for(let i=3;i<=9;i++){
+ let p={x:n.x+i*dir,z:n.z}
+ if(territory(p,n.id)&&!tiles[key(p)]&&buy(fees[2]))tiles[key(p)]={...p,type:2,owner:n.id,hp:0,max:0}
+ }
+ n.paved=true;rev++
+ }else{
+ for(let i=-5;i<=5;i++)if(Math.abs(i)>1){
+ let p={x:n.x+dir*16,z:n.z+i}
+ if(territory(p,n.id)&&!tiles[key(p)]&&buy(fees[4]))tiles[key(p)]={...p,type:4,owner:n.id,enemy:true,hp:100,max:100}
+ }
+ n.walled=true;rev++
+ }
+ }
+ if(n.tech<5&&buy(ceil(55*1.52**n.tech)))n.tech++
+ if(n.rigs<3&&buy(110*(1+n.rigs)))n.rigs++
+ if(n.speed<4&&buy(ceil(90*1.52**n.speed)))n.speed++
+ if(n.radius<60&&buy(reachCost(n)))expand(n)
+ if(n.tier<5&&buy(ceil(145*1.52**n.tier)))n.tier++
+ if(live(fortress)&&n.cash>120&&units.length<10){
+ let i=rand(8),t=rand(n.tier+1),cost=recipe(i,t)
+ if(cost.counts.every((v,c)=>n.raw.filter(a=>a===c).length>=v)&&buy(cost.gold)){
+ cost.counts.forEach((v,c)=>{while(v--)n.raw.splice(n.raw.indexOf(c),1)})
+ npcUnit(n,roster[t][i],'',fortress,t)
+ }
+ }
+ if(clock>=n.raid){
+ n.raid=clock+150
+ for(let u of units.filter(a=>!a.job).slice(1,4)){u.attack=pick([...base,...buildings.filter(v=>v.media&&!v.owner)].filter(live));u.raid=true}
+ }
+}
+
 function register(parts){
  let id=signature(parts)
  return catalog[id]??={parts:{...parts},born:clock,qty:markets.map((m,i)=>i?0:20)}
@@ -29,37 +202,32 @@ function premium(p,m){
  let entry=catalog[signature(p.parts)]
  return !entry||!m.foreign?0:Math.max(0,20-entry.qty[markets.indexOf(m)])/20
 }
-function product(parts,bad=false,brand=levels[6]){return {parts,bad,brand,wrong:bad?1:0}}
+function product(parts,bad=false,brand=0){return {parts,bad,brand,wrong:bad?1:0}}
 const discount=p=>.75*((p.wrong??(p.bad?1:0))/Object.keys(p.parts).length)
 
 function price(p,m){
  let a=Object.values(p.parts),e=m.event,bonus=e&&e.end>clock?e:null
  let sum=a.reduce((v,c)=>v+m.prices[c]*(bonus?.type===c?bonus.mul:1),0)
- if(bonus&&(bonus.type===5&&a.length>1||bonus.type===6&&p.brand||bonus.type===7&&Object.keys(p.parts).some(i=>i>=9)))sum*=bonus.mul
- return Math.max(1,round(sum*(1+dist(home,m)*.002)*Math.pow(1+.025*p.brand,a.length)*(1-discount(p))*(1+premium(p,m))))
+ if(bonus&&(bonus.type===5&&a.length>1||bonus.type===6&&online(p.owner||0)&&nations[p.owner||0].brand||bonus.type===7&&Object.keys(p.parts).some(i=>i>=9)))sum*=bonus.mul
+ return Math.max(1,round(sum*(1+dist(markets[nations[p.owner||0].market],m)*.002)*modifier(p,m)*(1-discount(p))*(1+premium(p,m))))
 }
 function sell(p,m){
  let n=price(p,m),entry=catalog[signature(p.parts)],i=markets.indexOf(m)
  if(entry)entry.qty[i]=Math.min(20,entry.qty[i]+1)
- earned+=n;money+=n;toast(m.name+'   +$'+n+(p.bad?'   Defect −'+round(discount(p)*100)+'%':''))
+ let id=p.owner||0,v=entry?.makers?.[id]
+ if(v)v.sales[i]=(v.sales[i]||0)+1
+ if(id){nations[id].cash+=n;return}
+ beep(1130,.18);earned+=n;money+=n;toast(m.name+'   +$'+n+(p.bad?'   Defect −'+round(discount(p)*100)+'%':''))
 }
 function snap(i,c,forced=false){
- if(!live(yard)||pieces[i]!=null||!open.includes(i))return false
- pieces[i]=c
- if(Object.keys(pieces).length===slots().length){
- let wrong=slots().filter(k=>pieces[k]==null||plan()[k]>=0&&plan()[k]!==pieces[k]).length
- if(forced&&!wrong){
- let k=slots().find(k=>plan()[k]>=0)
- if(k!=null){pieces[k]=(pieces[k]+1+rand(4))%5;wrong=1}
- }
- let p=product(pieces,wrong>0);p.wrong=wrong
- goods.push(p);register(pieces);listing=Object.keys(catalog).indexOf(signature(pieces))
- pieces={};toast(wrong?wrong+' / '+slots().length+' wrong   −'+round(100*discount(p))+'%':'Ready! Drag onto a waiting truck')
- }else layer=Math.floor((missing()[0]||0)/9)
+ if(job||!live(yard)||pieces[i]!=null||!open.includes(i)||Object.keys(pieces).length>=slots().length)return false
+ pieces[i]=forced&&plan()[i]===c?(c+1+rand(4))%5:c
+ if(Object.keys(pieces).length===slots().length)toast('Click Assemble below the field')
+ else layer=Math.floor((missing()[0]||0)/9)
  return true
 }
 function resetParts(){stock.push(...Object.values(pieces));pieces={};layer=Math.floor(slots()[0]/9)}
-function next(d){ti=(ti+d+templates.length)%templates.length;resetParts()}
+function next(d){if(job)return;ti=(ti+d+templates.length)%templates.length;resetParts()}
 const improvements=['Hoist speed','Mining truck','Market truck','Auto assembler','Precision','Assembly speed','Brand power','Barracks tier']
 const costs=[55,85,115,130,90,90,170,145]
 const roster=[
@@ -81,7 +249,7 @@ const dock={x:3.6,z:1}
 function truck(job){
  recruit(job==='mine'?'Mining truck':'Market truck',0,false,dock,job)
  let u=people.at(-1);u.manual=job==='trade';if(job==='mine')u.shaft=activeMine
- if(u.manual){let i=people.filter(v=>v.job==='trade').length-1;u.dock={x:3.6+1.8*(Math.floor(i/5)%2),z:1+[0,2,-2,-4,4][i%5]};u.x=u.dock.x;u.z=u.dock.z}
+ if(u.manual){let i=people.filter(v=>v.job==='trade'&&!v.enemy).length-1;u.dock={x:3.6+1.8*(Math.floor(i/5)%2),z:1+[0,2,-2,-4,4][i%5]};u.x=u.dock.x;u.z=u.dock.z}
 }
 truck('trade')
 const veins=new Map(),deposits=[],oreRows=new Map()
@@ -124,10 +292,11 @@ function footprint(p){
 const mines=[mine],bin=m=>m===mine?ore:m.bin,period=()=>4/(.65*(1+levels[0]*.45)),capacity=()=>9*(1+levels[8])
 function survey(p){
  let cells=footprint(p),oreTypes=cells.map(t=>veins.get(key(t))).filter(c=>c!=null)
- let clear=cells.every(t=>inside(t)&&!tiles[key(t)]&&!people.some(u=>key(u)===key(t)))&&buildings.every(b=>abs(b.x-p.x)>=4||abs(b.z-p.z)>=4)
+ let clear=cells.every(t=>territory(t)&&!tiles[key(t)]&&!people.some(u=>key(u)===key(t)))&&buildings.every(b=>abs(b.x-p.x)>=4||abs(b.z-p.z)>=4)
  return {cells,oreTypes,clear}
 }
 function buildMine(p){
+ if(!footprint(p).every(t=>territory(t)))return toast('Outside your territory')
  let {oreTypes,clear}=survey(p)
  if(!clear)return toast('Clear a 3 × 3 area away from buildings')
  if(!oreTypes.length)return toast('No ore here • choose a colored vein')
@@ -138,25 +307,27 @@ function buildMine(p){
  toast(name+' opened • set a miner in Fleet')
 }
 function hoist(dt){
- for(let m of mines){
- if(!live(m)||m!==mine&&!m.oreTypes?.length)continue
+ for(let m of [...mines,...buildings.filter(b=>b.kind==='mine'||b.kind==='outpost')]){
+ if(!live(m)||m!==mine&&!m.starter&&!m.oreTypes?.length)continue
+ let level=m.owner?nations[m.owner].rigs:levels[8],cycle=m.owner?4/(.65*(1+.45*nations[m.owner].tech)):period()
  let out=bin(m)
  m.rigs??=[]
- while(m.rigs.length<=levels[8])m.rigs.push({phase:0,delay:m.rigs.length*.15})
+ while(m.rigs.length<=level)m.rigs.push({phase:0,delay:m.rigs.length*.15})
  for(let r of m.rigs){
- if(out.length>=capacity())break
- if(r.delay>0){r.delay-=dt/period();continue}
- if(r.c==null)r.c=m===mine?rand(5):pick(m.oreTypes)
- r.phase+=dt/period()
+ if(out.length>=9*(level+1))break
+ if(r.delay>0){r.delay-=dt/cycle;continue}
+ if(r.c==null)r.c=m===mine||m.starter?rand(5):pick(m.oreTypes)
+ r.phase+=dt/cycle
  if(r.phase>=1){out.push(r.c);r.c=null;r.phase-=1}
  }
  }
 }
-const roads=['Inspect','Dirt','Paved','Freeway','Palisade','Stone','Bastion','Erase','Mine'],fees=[0,1,3,7,6,13,28,0],boost=[1,1.15,1.3,1.6],wall=k=>tiles[k]?.type>=4
+const roads=['Inspect','Dirt','Paved','Freeway','Palisade','Stone','Bastion','Erase','Mine','Agency'],fees=[0,1,3,7,6,13,28,0],boost=[1,1.15,1.3,1.6],wall=k=>tiles[k]?.type>=4
 let rev=0
 function paint(p){
  if(!inside(p))return
  let k=key(p);p=cell(k)
+ if(!territory(p)||tiles[k]?.owner)return toast("Outside your territory")
  if(!inside(p)||people.some(u=>key(u)===k)||buildings.some(b=>dist(b,p)<2)||tiles[k]?.type===tool)return
  if(!tool)return
  if(tool===7)delete tiles[k]
@@ -166,13 +337,13 @@ function paint(p){
 // Weighted A* permits breaching walls only for hostile parties.
 function route(a,b){
  let start=key(a),end=key(b),q=[[start,0]],prev={},cost={[start]:0},best=start
- if(!inside(b)||!a.enemy&&wall(end))return []
+ if(!inside(b)||wall(end)&&(!a.enemy||a.owner&&tiles[end].owner===a.owner))return []
  if(!Object.keys(tiles).length){
  let p=cell(start),v=cell(end),path=[]
  while(p.x!==v.x||p.z!==v.z){p={x:p.x+Math.sign(v.x-p.x),z:p.z+Math.sign(v.z-p.z)};path.push(p)}
  return path.reverse()
  }
- const target=cell(end),closed=new Set(),mult=a.job&&Object.values(tiles).some(t=>t.type<4)?1.6:1
+ const target=cell(end),closed=new Set(),mult=a.job&&dist(a,b)<60&&Object.values(tiles).some(t=>t.type<4)?1.6:.999
  function push(pair){
  let i=q.length
  while(i&&q[(i-1)>>1][1]>pair[1]){q[i]=q[(i-1)>>1];i=(i-1)>>1}
@@ -195,7 +366,7 @@ function route(a,b){
  let p=cell(k)
  for(let d of [-span,span,1,-1,span-1,1-span,span+1,-span-1]){
  let n=k+d,v=cell(n),len=dist(p,v)
- if(!inside(v)||len>1.5||wall(n)&&!a.enemy||len>1&&(wall(key({x:v.x,z:p.z}))||wall(key({x:p.x,z:v.z}))))continue
+ if(!inside(v)||len>1.5||wall(n)&&(!a.enemy||a.owner&&tiles[n].owner===a.owner)||len>1&&(wall(key({x:v.x,z:p.z}))||wall(key({x:p.x,z:v.z}))))continue
  let c=cost[k]+(wall(n)?tiles[n].hp/20:len/(a.job?boost[tiles[n]?.type]||1:1))
  if(cost[n]!=null&&cost[n]<=c)continue
  cost[n]=c;prev[n]=k;let dx=abs(v.x-target.x),dz=abs(v.z-target.z)
@@ -208,21 +379,116 @@ function walk(u,b,dt){
  if(u.goal!==key(b)||u.rev!==rev){u.path=route(u,b);u.goal=key(b);u.rev=rev}
  let v=u.path.at(-1)||b
  if(!u.path.length&&key(u)!==key(b))return false
- if(wall(key(v))){if(u.enemy)strike(u,tiles[key(v)]);return false}
+ if(wall(key(v))){if(u.enemy&&team(u)!==team(tiles[key(v)]))strike(u,tiles[key(v)]);return false}
  let d=dist(u,v),f=Math.min(1,dt*u.speed*(u.job?boost[tiles[key(u)]?.type]||1:1)/(d||1))
  if(u.job&&d>.001)u.heading=Math.atan2(v.z-u.z,v.x-u.x)
  u.stride=(u.stride||0)+d*f*4;u.moving=clock+.09
  if(abs(v.x-u.x)>.02)u.facing=Math.sign(v.x-u.x)
  u.x+=(v.x-u.x)*f;u.z+=(v.z-u.z)*f
- if(f===1)u.path.pop()
+ if(f===1||d<.0001)u.path.pop()
  return false
 }
 let swings=[],impacts=[],battle=null
+let muted=false,hovering=false
+function beep(hz,duration,type='sine',gain=.04){
+ if(!sound||muted)return
+ let a=sound.createOscillator(),v=sound.createGain(),t=sound.currentTime
+ a.type=type;a.frequency.setValueAtTime(hz,t);a.frequency.exponentialRampToValueAtTime(Math.max(25,hz*.48),t+duration)
+ v.gain.setValueAtTime(gain,t);v.gain.exponentialRampToValueAtTime(.0001,t+duration)
+ a.connect(v);v.connect(sound.destination);a.start(t);a.stop(t+duration)
+}
+function claw(){
+ let p=mouse,t=performance.now()/1000
+ if(!p.x&&!p.y)return
+ let hot=buttons.some(v=>within(p,v.x,v.y,v.w,v.h))||!panel&&(tool||drag?.a||people.includes(at(p))||buildings.includes(at(p))||targets.some(v=>v.w?within(p,v.x,v.y,v.w,v.h):Math.hypot(v.x-p.x,v.y-p.y)<v.r))
+ if(hot&&!hovering)beep(950,.045,'sine',.012)
+ hovering=!!hot
+ g.save();g.translate(p.x,p.y)
+ let pt=(x,y)=>({x,y})
+ line(pt(0,-33),pt(0,-20),ink,5)
+ rect(-12,-28,24,11,ink,4);rect(-10,-26,20,7,stone,3)
+ for(let i of [-6,0,6])dot(pt(i,-23),2,hot?mint:'#243034')
+ dot(pt(0,-15),6,ink);dot(pt(0,-15),4,hot?sun:stone)
+ for(let i of [-1,1]){
+ let w=hot?Math.cos(t*6)*11:6
+ let a=pt(0,-15),b=pt(i*w,-10),c=pt(i*w,-4),d=pt(hot?i*w*.52:0,0)
+ for(let [u,v] of [[a,b],[b,c],[c,d]]){line(u,v,ink,5);line(u,v,hot?sun:paper,2.6)}
+ }
+ dot(pt(0,0),1.6,paper);g.restore()
+}
+function weapon(u){
+ if(!u.ranged)return 'blade'
+ if(/tank|grenad|bomber|artillery|cannon|bazooka|rocket|catapult/i.test(u.name))return 'blast'
+ if(/gun|rifle|musket|marine|infantry|gatling|fighter/i.test(u.name))return 'bullet'
+ if(/sling|throw|ice|water/i.test(u.name))return 'water'
+ if(/laser|blast|plasma|ion|drone/i.test(u.name))return 'fire'
+ return 'arrow'
+}
+function glow(x,y,r,a,b){
+ let grad=g.createRadialGradient(x,y,0,x,y,r)
+ grad.addColorStop(0,a);grad.addColorStop(.5,b);grad.addColorStop(1,'#00000000')
+ dot({x,y},r,grad)
+}
+function remains(a,t){
+ let p=project(a.x,a.z),f=clamp((t-.26)/.61,0,1)**2
+ let q=(x,h)=>({x:p.x+s*x,y:p.y-s*h})
+ if(t>1.3&&Math.floor(t*16)%2)return
+ if(t<.23){
+ glow(p.x,p.y-s*.6,s,'#ffffffee','#77eaff88')
+ let v=q(0,2.1)
+ for(let i=1;i<=8;i++){let z=q(.15*Math.sin(i*19+t*91),2.1-i*.26);line(v,z,paper,2);v=z}
+ }
+ let head=q(.32*f,1-.88*f),hip=q(0,.41-.34*f),neck=q(0,.8-.65*f)
+ let bone=(v,w)=>{line(v,w,'#302938',s*.1);line(v,w,paper,s*.063);dot(v,s*.046,paper);dot(w,s*.046,paper)}
+ bone(hip,neck)
+ for(let i of [-1,1]){
+ let knee=q(.15*i+.1*f,.22-.14*f)
+ bone(hip,knee);bone(knee,q(.29*i,.03))
+ let elbow=q(.21*i,.63-.6*f);bone(neck,elbow);bone(elbow,q(.39*i,.52-.36*f))
+ for(let j=0;j<3;j++)bone(q(0,(.71-j*.09)*(1-f)+.06*f),q(.12*i,(.69-j*.09)*(1-f)+.12*f))
+ }
+ dot(head,.18*s,ink);dot(head,.16*s,paper)
+ for(let i of [-1,1])dot({x:head.x+i*s*.066,y:head.y},s*.041,ink)
+}
+function particles(){
+ fx=fx.filter(a=>clock-a.start<2)
+ for(let a of fx){
+ let t=clock-a.start,p=project(a.x,a.z,.78)
+ if(p.x< -100||p.x>W+100||p.y< -100||p.y>H+150)continue
+ if(a.dead&&a.body)remains(a,t)
+ if(t>.86)continue
+ g.save();g.globalAlpha=Math.max(0,1-t/.86)
+ if(a.kind==='blade'&&a.body){
+ let pix=Math.max(2,round(s/17))
+ for(let i=0;i<14;i++){
+ let rot=a.angle+(i%5-2)*.22,v=(.18+i*.048)*(t*2+.1)
+ let x=p.x+Math.cos(rot)*s*v,y=p.y+s*(Math.sin(rot)*v+1.5*t*t)
+ g.fillStyle=i%3?'#bc2539':'#84162a'
+ g.fillRect(round(x/pix)*pix,round(y/pix)*pix,pix*(i%2+1),pix)
+ }
+ }else if(a.kind==='water'){
+ g.strokeStyle='#e1ffff';g.lineWidth=2;g.beginPath();g.ellipse(p.x,p.y+s*.55,t*s*1.2,t*s*.5,0,0,7);g.stroke()
+ for(let i=0;i<22;i++){let x=p.x+s*Math.sin(i*31)*t*1.25,y=p.y+s*(3.4*t*t-(1+i%7*.24)*t)
+ line({x,y},{x:x-2,y:y+4},i%2?'#53ceff':'#eeffff',2)}
+ }else if(['blast','fire'].includes(a.kind)||a.dead&&!a.body){
+ let r=s*(a.kind==='blast'?1.55:.84)
+ if(t<.25)glow(p.x,p.y,r*(.6+t*5),'#ffffd0','#ff7511aa')
+ for(let i=0;i<13;i++){
+ let x=p.x+r*Math.sin(i*17+a.angle)*(.15+t)*.74,y=p.y+r*(Math.cos(i*29)*t-t*(1+i%4*.3))
+ glow(x,y,r*(.16+.22*t),t<.33?'#fff8aa':'#51433ab0',t<.42?'#ff5511cc':'#51433a42')
+ }
+ }
+ g.restore()
+ }
+}
+
 function strike(u,b){
  if(u.cool>0)return
  let d=dist(u,b),ranged=u.ranged&&d>1.25
  u.cool=.95;u.hit=b;u.facing=b.x>=u.x?1:-1
- swings.push({x:u.x,z:u.z,target:b,enemy:u.enemy,ranged,damage:u.damage,start:clock,duration:ranged?clamp(d/16,.17,.42):.14})
+ let kind=weapon(u)
+ if(dist(u,{x:cx,z:cz})<21)beep(kind==='bullet'?235:kind==='blast'?92:380,.09,'triangle')
+ swings.push({kind,x:u.x,z:u.z,target:b,enemy:u.enemy,ranged,damage:u.damage,start:clock,duration:kind==='bullet'?.09:ranged?clamp(d/16,.17,.42):.14})
 }
 function resolveCombat(){
  swings=swings.filter(a=>{
@@ -230,17 +496,20 @@ function resolveCombat(){
  if(!live(b)||b.type&&tiles[key(b)]!==b)return false
  if(clock-a.start<a.duration)return true
  let amount=Math.min(b.hp,a.damage)
+ fx.push({x:b.x,z:b.z,start:clock,kind:a.kind,angle:R()*6.283,dead:b.hp<=amount,body:people.includes(b)&&!b.job})
+ if(dist(b,{x:cx,z:cz})<21)beep(a.kind==='blast'?90:b.hp<=amount?120:220,.22,'sawtooth',.027)
  b.hp-=amount;b.flash=clock+.18
  impacts.push({x:b.x,z:b.z,h:b.prices?2:b.type?1:1.15,start:clock,amount,enemy:a.enemy,dead:!b.hp,offset:(impacts.length%3-1)*14})
- if(a.enemy)battle={x:b.x,z:b.z,name:b.name||'Wall',until:clock+3,dead:!b.hp}
+ if(a.enemy&&!b.enemy)battle={x:b.x,z:b.z,name:b.name||'Wall',until:clock+3,dead:!b.hp}
  if(!b.hp&&b.type){delete tiles[key(b)];rev++}
- if(!b.hp&&base.includes(b))toast(b.name+' razed! Click ruins to rebuild')
+ if(!b.hp&&!b.enemy&&(base.includes(b)||b.media))toast(b.name+' razed! Click ruins to rebuild')
  else if(!b.hp&&b.job)toast(b.name+' lost in combat')
  return false
  })
  impacts=impacts.filter(v=>clock-v.start<.86)
 }
 function combatFX(){
+ particles()
  for(let u of selected)if(u.attack&&live(u.attack)){
  let a=project(u.x,u.z,.1),b=project(u.attack.x,u.attack.z,.1)
  g.save();g.setLineDash([5,7]);g.lineDashOffset=-clock*20;line(a,b,'#ffedb799',2);g.restore()
@@ -250,8 +519,19 @@ function combatFX(){
  let b=a.target,t=clamp((clock-a.start)/a.duration,0,1),c=a.enemy?'#ff643e':'#72eaff'
  let A=project(a.x,a.z,1),B=project(b.x,b.z,b.prices?1.6:.9)
  if(a.ranged){
- let point=f=>({x:A.x+(B.x-A.x)*f,y:A.y+(B.y-A.y)*f-s*.52*Math.sin(f*Math.PI)})
- let p=point(t);line(point(Math.max(0,t-.32)),p,c,5);line(point(Math.max(0,t-.19)),p,paper,2);dot(p,4,paper)
+ let point=f=>({x:A.x+(B.x-A.x)*f,y:A.y+(B.y-A.y)*f-s*(a.kind==='bullet'?0:.52)*Math.sin(f*Math.PI)})
+ let p=point(t)
+ if(a.kind==='water'||a.kind==='fire'){
+ for(let i=0;i<9;i++){
+ let q=point(Math.max(0,t-i*.039)),z=Math.sin(i*11+t*17)*s*i*.009
+ if(a.kind==='fire')glow(q.x+z,q.y-z,s*.22,paper,'#ff7018ab')
+ else dot({x:q.x+z,y:q.y-z},Math.max(1,s*.065),i%3?'#8debff':'#ffffff')
+ }
+ }
+ if(a.kind==='bullet'){glow(A.x,A.y,s*.5,'#ffffff','#ffbe36aa');c=sun}
+ if(a.kind==='water')c='#31cfff'
+ if(a.kind==='fire'||a.kind==='blast'){glow(p.x,p.y,s*.39,paper,'#ff7511aa');c='#ff731b'}
+ line(point(Math.max(0,t-.32)),p,c,5);line(point(Math.max(0,t-.19)),p,paper,2);dot(p,4,paper)
  }else{
  let angle=Math.atan2(B.y-A.y,B.x-A.x)+2*t-1
  g.beginPath();g.arc(A.x,A.y,Math.max(10,Math.min(s,Math.hypot(B.x-A.x,B.y-A.y))),angle-1.1,angle)
@@ -279,10 +559,10 @@ function combatFX(){
 function offer(i){if(i>=10)return product(Object.values(catalog)[i-10].parts,false,0);return product(i<5?{4:i}:{3:i-5,4:(i-4)%5},false,i<5?0:1)}
 function tick(dt){
  clock+=dt
- resolveCombat()
+ resolveCombat();progress(dt)
  if(clock>=supplyAt){supplyAt=clock+30;supply()}
  hoist(dt)
- if(levels[3]&&live(yard)&&(lastAuto-=dt)<=0){
+ if(!job&&Object.keys(pieces).length<slots().length&&levels[3]&&live(yard)&&(lastAuto-=dt)<=0){
  lastAuto=4/(levels[3]*(1+levels[5]*.4))
  let i=missing().find(k=>stock.some(c=>plan()[k]<0||plan()[k]===c))
  if(i!=null){let j=stock.findIndex(c=>plan()[i]<0||c===plan()[i]);snap(i,stock.splice(j,1)[0],missing().length===1&&R()<.22*.55**levels[4])}
@@ -293,7 +573,7 @@ function tick(dt){
  notice=m.name+'  •  '+[...names,'Multi-cube','Branded','Tall stacks'][type]+' ×'+mul+' for 45s';if(!panel)panel='Market news';else toast(notice)
  }
  if(clock>=raid||clock>=ambush){
- let big=clock>=raid,a=R()*6.28,b=big?yard:pick(people.filter(u=>u.job))||yard,d=big?19:10
+ let big=clock>=raid,a=R()*6.28,b=big?yard:pick(people.filter(u=>u.job&&!u.enemy))||yard,d=big?19:10
  let p={x:clamp(b.x+Math.sin(a)*d,-edge+2,edge-2),z:clamp(b.z+Math.cos(a)*d,-edge+2,edge-2)}
  if(big){wave++;raid=clock+65+rand(70)}else ambush=clock+75+rand(95)
  for(let i=0;i<(big?2+Math.min(wave,10):1);i++){let t=rand(Math.min(6,1+Math.floor(wave/3)));recruit(pick(roster[t]),t,true,p);people.at(-1).raid=big}
@@ -303,6 +583,23 @@ function tick(dt){
  u.cool-=dt
  if(u.move){if(walk(u,u.move,dt)){u.move=null;if(u.manual)u.returning=false}continue}
  if(u.job){
+ if(u.owner){
+ let n=nations[u.owner]
+ if(u.job==='mine'){
+ let m=u.load?site(u.owner,'yard'):site(u.owner,'outpost')
+ if(m&&live(m)&&walk(u,m,dt)){
+ if(u.load){n.raw.push(u.load.c);u.load=null}
+ else if(m.bin.length)u.load={c:m.bin.shift()}
+ }
+ continue
+ }
+ let b=u.load?markets[u.to]:site(u.owner,'yard')
+ if(live(b)&&walk(u,b,dt)){
+ if(u.load){sell(u.load,b);u.load=null}
+ else if(n.goods.length){u.load=n.goods.shift();u.to=unitsTrading(n.id)<2||R()<.72?n.market:rand(markets.length)}
+ }
+ continue
+ }
  if(u.manual){
  if(u.load){
  let m=markets[u.to]
@@ -321,10 +618,10 @@ function tick(dt){
  continue
  }
  let nearest=(arr)=>arr.filter(live).reduce((v,o)=>!v||dist(o,u)<dist(v,u)?o:v,null)
- let target=u.attack&&live(u.attack)?u.attack:nearest(people.filter(v=>v.enemy!==u.enemy))
+ let target=u.attack&&live(u.attack)?u.attack:nearest(people.filter(v=>team(v)!==team(u)))
  let escort=u.follow&&live(u.follow)?u.follow:null
- if(u.enemy&&(!target||dist(u,target)>7))target=nearest([...base,...people.filter(v=>v.job)])
- if(target&&(u.enemy||u.attack===target||dist(u,target)<(escort?5:9))){
+ if(u.enemy&&!u.owner&&(!target||dist(u,target)>7))target=nearest([...base,...buildings.filter(v=>v.media&&!v.owner),...people.filter(v=>v.job&&!v.enemy)])
+ if(target&&(u.enemy&&!u.owner||u.attack===target||dist(u,target)<(escort?5:9))){
  if(dist(u,target)<=u.range+(target.prices?1:0))strike(u,target);else walk(u,target,dt)
  }else if(escort&&dist(u,escort)>1.4)walk(u,escort,dt)
  }
@@ -348,7 +645,7 @@ function cube(x,y,r,c){
 }
 function shadow(x,z,w){let p=project(x+.15,z+.18);g.beginPath();g.ellipse(p.x,p.y,s*w,s*w*.53,0,0,7);g.fillStyle='#24423947';g.fill()}
 function drawHoist(m,B){
- let count=levels[8]+1
+ let count=(m.owner?nations[m.owner].rigs:levels[8])+1
  B(-.51,0,.21,2.25,3.5,.12,wood)
  B(-.51,0,.34,1.94,3.22,.03,'#101f25')
  B(1.1,0,.24,1.13,3.45,.48,stone)
@@ -379,8 +676,17 @@ function building(b){
  let {x,z}=b,B=(a,k,h,w,d,l,c)=>box(x+a,z+k,h,w,d,l,c)
  shadow(x,z,2.45);B(0,0,0,3.9,3.9,.2,'#d7b786')
  if(!live(b)){for(let j=-1;j<=1;j++)B(j,j%2,.2,.8,1,.5,stone);return}
- if(mines.includes(b)){
+ if(mines.includes(b)||b.kind==='mine'||b.kind==='outpost'){
  drawHoist(b,B)
+ }else if(b.media){
+ B(0,0,.2,3,2.8,1.6,flag(b));B(0,0,1.8,3.2,3,.22,paper)
+ B(0,1.42,.55,2.6,.06,.95,ink);B(0,0,2,.12,.12,1.7,stone)
+ let p=project(x,z,3.65);dot(p,5,sun)
+ for(let i=1;i<3;i++){g.beginPath();g.arc(p.x,p.y,s*(i+clock%1)*.31,0,7);g.strokeStyle='#ffffffaa';g.lineWidth=2;g.stroke()}
+ }else if(b.kind==='yard'){
+ B(0,0,.22,3.6,3.6,.25,flag(b))
+ let j=nations[b.owner].job
+ if(j)parcel(project(x,z).x,project(x,z,.9).y,j,s*.68)
  }else if(b===yard){
  B(0,0,.2,3.7,3.7,.13,stone)
  for(let a of [-1.8,1.8])for(let k of [-1.8,1.8]){B(a,k,.3,.18,.18,.44,sun)}
@@ -390,7 +696,7 @@ function building(b){
  if(plan()[n]!=null)B(a,k,.4,.68,.68,.02,colors[plan()[n]]||'#7bdcc1')
  if(pieces[n]!=null)B(a,k,.41,.84,.84,.85,colors[pieces[n]])
  }
- }else if(b===fort){
+ }else if(b===fort||b.kind==='fort'){
  B(0,0,.2,3.1,2.9,1.45,'#aebac0');B(0,0,1.65,3.2,3,.24,stone)
  for(let a of [-1.28,1.28])for(let k of [-1.16,1.16]){B(a,k,.2,.85,.85,2,'#d3d8cf');B(a,k,2.2,1,1,.32,'#447cc4')}
  B(0,1.48,.2,.95,.12,1.24,wood);B(0,0,1.9,.1,.1,1.9,ink);B(.55,0,3,1.1,.09,.8,'#479cff')
@@ -419,7 +725,7 @@ function vehicle(u,x,z){
  }])
  }
  for(let i of [-.48,.48])for(let j of [-.4,.4])part(i,j,0,.35,.22,.41,ink)
- part(0,0,.32,1.55,.9,.36,u.flash>clock?paper:u.job==='mine'?sun:'#479fff')
+ part(0,0,.32,1.55,.9,.36,u.flash>clock?paper:u.owner?flag(u):u.job==='mine'?sun:'#479fff')
  part(-.28,0,.68,.91,.8,.06,stone)
  part(.46,0,.68,.58,.88,.57,paper)
  part(.765,0,.79,.035,.77,.33,'#1a5360')
@@ -438,7 +744,7 @@ function actor(u){
  x+=(u.hit.x-u.x)*f/d;z+=(u.hit.z-u.z)*f/d
  }
  if(u.flash>clock)x+=.085*Math.sin((u.flash-clock)*55)
- let p=project(x,z),c=u.enemy?'#ef5046':'#3287f7',q=(a,h)=>project(x+a,z,h)
+ let p=project(x,z),c=flag(u),q=(a,h)=>project(x+a,z,h)
  shadow(x,z,.58)
  if(selected.includes(u)){g.beginPath();g.ellipse(p.x,p.y,s*.72,s*.42,0,0,7);g.strokeStyle=paper;g.lineWidth=3;g.stroke()}
  if(u.job){
@@ -449,10 +755,10 @@ function actor(u){
  txt(u.returning?'Returning':markets[u.to].name,a.x,a.y,12,mint)
  }
  }else{
- let moving=u.moving>clock,step=moving?Math.sin(u.stride):0,dir=u.facing||1
+ let moving=u.moving>clock,step=moving?Math.sin(u.stride)*clamp((u.moving-clock)/.055,0,1):0,dir=u.facing||1
  if(u.flash>clock)c=paper
- let lift=moving?abs(step)*.09:Math.sin(clock*3+x)*.023,swing=Math.max(0,u.cool-.55)*2.5
- let hip=q(0,.56+lift),neck=q(dir*.05,1+lift)
+ let lift=moving?step*step*.085:Math.sin(clock*3+x)*.023,swing=Math.max(0,u.cool-.55)*2.5
+ let hip=q(0,.56+lift),neck=q(dir*(.05+(moving?.07:0)+swing*.09),1+lift)
  for(let i of [-1,1]){
  let foot=q(i*(.15+step*.28),moving?Math.max(0,i*Math.cos(u.stride))*.2:0)
  let knee=q(i*(.09+step*.14)+dir*.1,.27+lift)
@@ -462,7 +768,7 @@ function actor(u){
  line(neck,elbow,c,.12*s);line(elbow,hand,c,.105*s)
  if(i===dir)line(hand,q(dir*(u.ranged?.94:.58+swing*.45)-step*.24,(u.ranged?.95:1.52)-swing*.55+lift),u.t?stone:wood,.1*s)
  }
- line(hip,neck,c,(u.heavy?.42:.25)*s);dot(q(dir*.07,1.29+lift),s*.236,c);dot(q(dir*.18,1.33+lift),.049*s,ink)
+ line(hip,neck,c,(u.heavy?.42:.25)*s);let lean=dir*(.07+(moving?.07:0)+swing*.09);dot(q(lean,1.29+lift),s*.236,c);dot(q(lean+dir*.11,1.33+lift),.049*s,ink)
 
  }
  if(u.hp<u.max||u.enemy||u.cool>0){rect(p.x-16,p.y-s*1.48,32,4,ink);rect(p.x-16,p.y-s*1.48,32*u.hp/u.max,4,u.enemy?red:mint)}
@@ -485,6 +791,7 @@ function world(){
  s=Math.min(W/24,H/15)*zoom
  g.fillStyle='#719e89';g.fillRect(0,0,W,H)
  box(0,0,0,span,span,0,'#a6c777')
+ borders()
  let visible=p=>{let a=project(p.x,p.z);return a.x>-4*s&&a.x<W+4*s&&a.y>-3*s&&a.y<H+5*s}
  let extent=edge+.5
  for(let i=-extent;i<=extent;i++){line(project(i,-extent),project(i,extent),'#395e4526',1);line(project(-extent,i),project(extent,i),'#395e4526',1)}
@@ -522,7 +829,7 @@ function world(){
  queue.sort((a,b)=>a[0]-b[0]).forEach(a=>a[1]())
  for(let b of bs){
  let p=project(b.x,b.z+.3),y=p.y+1.56*s
- rect(p.x-56,y,112,26,b.flash>clock?red:live(b)?ink:'#823d31');txt(b.name,p.x,y+13,13)
+ rect(p.x-56,y,112,26,b.flash>clock?red:live(b)?b.enemy||b.banner?flags[b.owner||b.banner]:ink:'#823d31');txt(b.name,p.x,y+13,13)
  if(b.hp<400)rect(p.x-50,y+23,b.hp/4,3,red)
  }
  for(let m of mines)if(visible(m)&&live(m)){
@@ -534,21 +841,25 @@ function world(){
  }
  let p=project(1.8,1.35,1.1)
  if(goods.length){parcel(p.x,p.y,goods[0],.59*s);rect(p.x-29,p.y-34,58,20,goods[0].bad?red:mint);txt('×'+goods.length,p.x,p.y-24,13,ink);targets.unshift({x:p.x,y:p.y+s*.27,a:goods,i:0,r:s*.72})}
- if(tool===8&&inside(ground(mouse))){
- let a=cell(key(ground(mouse))),v=survey(a),ok=v.clear&&v.oreTypes.length
+ if((tool===8||tool===9)&&inside(ground(mouse))){
+ let a=cell(key(ground(mouse))),v=survey(a),ok=v.clear&&(tool===9||v.oreTypes.length)
  for(let t of v.cells)box(t.x,t.z,.37,.95,.95,.03,ok?'#69ffc092':'#ff614586')
- let msg=!v.clear?'Blocked':!ok?'No ore':[...new Set(v.oreTypes)].map(c=>names[c]).join(' / ')+'   $75'
+ let msg=!v.cells.every(t=>territory(t))?'Outside territory':v.clear&&tool===9?'Media Agency $90':!v.clear?'Blocked':!ok?'No ore':[...new Set(v.oreTypes)].map(c=>names[c]).join(' / ')+'   $75'
  rect(mouse.x-90,mouse.y-61,180,30,ink);txt(msg,mouse.x,mouse.y-46,13,ok?mint:red)
  }else if(tool){let a=cell(key(ground(mouse)));box(a.x,a.z,.05,1,1,0,'#fff9')}
 }
 const within=(p,x,y,w,h)=>p.x>=x&&p.x<x+w&&p.y>=y&&p.y<y+h
 function btn(x,y,w,h,label,fn,c='#325052',sz=14){
  let hot=within(mouse,x,y,w,h)
- rect(x,y,w,h,hot?paper:c,7);txt(label,x+w/2,y+h/2,sz,hot||[sun,mint,red,paper].includes(c)?ink:paper)
+ rect(x,y+2,w,h,'#0d2028',11);rect(x,y,w,h,hot?mint:'#ffffff33',11);rect(x+1,y+1,w-2,h-2,hot?paper:c,10);txt(label,x+w/2,y+h/2,sz,hot||[sun,mint,red,paper].includes(c)?ink:paper)
  buttons.push({x,y,w,h,fn})
 }
-function menu(t){tip=null;cancel();panel=t;page=0;itemPage=0}
-function frame(x,y,w,h){rect(x,y+4,w,h,'#162b3240',14);rect(x,y,w,h,ink,14)}
+function menu(t){editing=false;if(t==='Blueprint'&&job)return toast('Assembly in progress');tip=null;cancel();panel=t;page=0;itemPage=0}
+function frame(x,y,w,h){
+ rect(x,y+5,w,h,'#071a2259',16);rect(x,y,w,h,'#10252b',16)
+ rect(x+1,y+1,w-2,h-2,'#83aeaa',15);rect(x+2,y+2,w-4,h-4,ink,14)
+ rect(x+5,y+5,w-10,h-10,'#365358',12);rect(x+6,y+6,w-12,h-12,ink,11)
+}
 function diagram(x,y){
  for(let h=0;h<3;h++)for(let i=0;i<9;i++){
  let k=i+h*9,a=i%3,b=Math.floor(i/3)
@@ -564,7 +875,7 @@ function tooltip(){
  if(tip&&!within(mouse,tip.x-15,tip.y-15,220,115))tip=null
  if(!tip){
  let b=at(mouse)
- if(!base.includes(b)&&!mines.includes(b)||buttons.some(f=>within(mouse,f.x,f.y,f.w,f.h))||targets.some(v=>v.r&&Math.hypot(v.x-mouse.x,v.y-mouse.y)<v.r)){hover=null;return}
+ if(!base.includes(b)&&!mines.includes(b)&&!b?.media||b?.enemy||buttons.some(f=>within(mouse,f.x,f.y,f.w,f.h))||targets.some(v=>v.r&&Math.hypot(v.x-mouse.x,v.y-mouse.y)<v.r)){hover=null;return}
  if(hover!==b){hover=b;hoverSince=t;return}
  if(t-hoverSince<420)return
  showTip(b,mouse)
@@ -572,7 +883,7 @@ function tooltip(){
  let {x,y,b}=tip,cost=ceil((400-b.hp)*.25)
  frame(x,y,190,75);txt(b.name+'   '+ceil(b.hp)+' / 400',x+95,y+18,13)
  btn(x+7,y+34,104,33,(live(b)?'Repair':'Rebuild')+' $'+cost,()=>{if(cost&&pay(cost))b.hp=400;tip=null},cost?sun:'#39595b',12)
- btn(x+116,y+34,67,33,'Open',()=>{if(mines.includes(b))activeMine=mines.indexOf(b);menu(b===yard?'Blueprint':mines.includes(b)?'Upgrades':b===fort?'Barracks':'Markets')},mint,13)
+ btn(x+116,y+34,67,33,'Open',()=>{if(mines.includes(b))activeMine=mines.indexOf(b);menu(b.media?'Media Agency':b===yard?'Blueprint':mines.includes(b)?'Upgrades':b===fort?'Barracks':'Markets')},mint,13)
 }
 function hud(){
  frame(16,16,210,58);cube(46,39,15,sun);txt('CUBE WORKS',72,44,20,paper,'left',900)
@@ -598,15 +909,19 @@ function hud(){
  if(k>=0){txt(a.filter(n=>n===i).length,x,y+5,12,ink);targets.unshift({x,y:y+5,r:15,a,i:k})}})
  }
  if(goods.length){frame(16,245,169,53);cube(42,265,14,colors[Object.values(goods[0].parts)[0]]);txt((goods[0].bad?'−'+round(100*discount(goods[0]))+'%':'Ready')+'  ×'+goods.length,70,272,14,goods[0].bad?red:mint,'left');targets.unshift({x:16,y:245,w:169,h:53,a:goods,i:0})}
+ btn(16,390,168,37,'Media Agency',()=>menu('Media Agency'),'#27535e')
+ btn(16,433,168,34,'Territory • '+nations[0].radius,()=>menu('Upgrades'),'#285076',13)
+ btn(16,475,100,30,muted?'SFX off':'SFX on',()=>muted=!muted,'#27444d',12)
  let nav=['Upgrades','Build','Barracks','Markets','Fleet','Home','?']
  x=W/2-342;frame(x,H-79,684,63)
  nav.forEach((n,i)=>btn(x+10+i*95,H-69,90,43,i===1&&tool?roads[tool]:n,()=>{if(i===5){cx=0;cz=-.8;zoom=.88}else if(i===1&&tool)tool=0;else menu(n)},i===0?sun:i===1&&tool?mint:'#324e50'))
  let mapX=W-191,mapY=350
  frame(mapX,mapY,175,134)
+ borders(true)
  let mapPoint=p=>({x:mapX+87+p.x*.29,y:mapY+67+p.z*.226})
  if(tool===8)for(let v of deposits)dot(mapPoint(v),1.65,colors[v.color])
- for(let b of buildings){let p=mapPoint(b);dot(p,4,b.oreTypes?colors[b.oreTypes[0]]:b.foreign?sun:paper);if(b.foreign)txt(b.name,p.x,p.y+(p.y>mapY+98?-10:10),10)}
- for(let u of people)dot(mapPoint(u),u.job?3:2,u.enemy?red:u.job?mint:'#6fbaff')
+ for(let b of buildings){let p=mapPoint(b);dot(p,4,b.owner||b.banner?flags[b.owner||b.banner]:b.oreTypes?colors[b.oreTypes[0]]:b.foreign?sun:paper);if(b.foreign)txt(b.name,p.x,p.y+(p.y>mapY+98?-10:10),10)}
+ for(let u of people)dot(mapPoint(u),u.job?3:2,u.enemy?flag(u):u.job?mint:'#6fbaff')
  let here=mapPoint({x:cx,z:cz});g.strokeStyle=paper;g.lineWidth=1.5;g.strokeRect(here.x-5,here.y-4,10,8)
  buttons.push({x:mapX,y:mapY,w:175,h:134,fn:()=>{
  if(tool===8){
@@ -620,7 +935,7 @@ function hud(){
  let a=battle
  btn(W/2-145,85,290,40,a.name+(a.dead?' lost':' under attack')+'   •   Locate',()=>{cx=a.x;cz=a.z},red,15)
  }else if(alert)btn(W/2-106,85,212,40,'⚠   RAID   '+wave+'   •   Locate',()=>{cx=alert.x;cz=alert.z},Math.sin(clock*9)>0?sun:red,17)
- let hint=tool===8?'Mine • click a vein on the map, then place on ore':tool?roads[tool]+'   •   Draw on grid    /    Esc to finish':selected.length?selected.length+' selected   •   Right click to command':goods.length?'Drag Ready to a truck • Fleet sets destination':earned?'WASD pan    •    Wheel zoom    •    Drag to select':'Drag a Mine cube to the glowing center tile'
+ let hint=tool===9?'Place your Media Agency inside the dotted line':tool===8?'Mine • click a vein on the map, then place on ore':tool?roads[tool]+'   •   Draw on grid    /    Esc to finish':selected.length?selected.length+' selected   •   Right click to command':goods.length?'Drag Ready to a truck • Fleet sets destination':earned?'WASD pan    •    Wheel zoom    •    Drag to select':'Drag a Mine cube to the glowing center tile'
  rect(W/2-209,H-119,418,31,'#183435dd',16);txt(hint,W/2,H-104,14)
 }
 function recipe(i,t){
@@ -685,8 +1000,151 @@ function preview(x,y){
  }
  txt(coords.length+' cubes',x+93,y+216,14);txt('Mint ★ = any color',x+93,y+235,12,mint)
 }
+function pie(e,m,x,y,r){
+ let angle=-Math.PI/2,rows=marketShares(e,m)
+ for(let {id,share} of rows){
+ let end=angle+share*Math.PI*2
+ g.fillStyle=flags[id];g.beginPath();g.moveTo(x,y);g.arc(x,y,r,angle,end);g.closePath();g.fill();angle=end
+ }
+ dot({x,y},r*.52,ink)
+ return rows
+}
+function choice(x,y,w,h,title,fn,active){
+ btn(x,y,w,h,title,fn,active?mint:'#29494f',13)
+}
+function report(){
+ let x=W/2-450,y=H/2-286,media=panel==='Media Agency'
+ frame(x,y,900,572)
+ txt(panel,x+28,y+34,24,paper,'left',800)
+ btn(x+837,y+15,44,38,'×',()=>menu(''))
+ if(media){
+ ;['Campaigns','Reconnaissance','Brand power'].forEach((t,i)=>choice(x+218+i*167,y+15,159,38,t,()=>{agencyTab=i;editing=false},agencyTab===i))
+ if(!online(0)){
+ let b=agency(0)
+ txt(b?'Agency offline • boosts suspended':'Launch a product campaign',x+450,y+235,22)
+ btn(x+280,y+270,340,50,b?'Locate ruins to rebuild':'Place Media Agency   $90',()=>{if(b){cx=b.x;cz=b.z}else tool=9;menu('')},sun);return
+ }
+ if(agencyTab===1)return surveyPanel(x,y)
+ if(agencyTab===2){
+ let n=nations[0],cost=ceil(170*1.52**n.brand)
+ txt('Brand strength   ×'+(1+n.brand*.35).toFixed(2),x+450,y+115,25,mint)
+ txt('Each level adds 35% to the weight of your production and local sales.',x+450,y+157)
+ btn(x+283,y+191,334,47,n.brand===10?'Maximum level':'Upgrade to level '+(n.brand+1)+'   $'+cost,()=>{if(n.brand<10&&pay(cost)){n.brand++;beep(800,.15)}},sun)
+ txt('MARKET SHARE   /   SALE MULTIPLIER',x+450,y+290,15,sun)
+ ;['>50%','61%','71%','81%','86%','91%','>99%'].forEach((v,i)=>{
+ let a=x+114+i*112
+ txt(v,a,y+337);txt('×'+[1.1,1.25,1.5,1.8,2.2,2.7,3.3][i],a,y+374,21,mint)
+ })
+ txt('If the agency falls, upgrades and targeting pause until you rebuild.',x+450,y+467,15)
+ return
+ }
+ }
+ let list=Object.values(catalog),e=list[listing]
+ if(!e){txt('Complete your first assembly to register a product.',x+450,y+260,19);return}
+ let v=e.makers[0],p=product(e.parts),name=v?.name||e.makers[e.first].name||'Product '+(listing+1)
+ frame(x+24,y+70,852,78)
+ for(let k of [-1,1])btn(x+(k<0?34:810),y+84,56,50,k<0?'‹':'›',()=>{listing=(listing+list.length+k)%list.length;editing=false})
+ parcel(x+143,y+108,p,17)
+ txt(name,x+210,y+97,19,paper,'left')
+ txt((listing+1)+' / '+list.length+'    •    '+Object.keys(e.parts).length+(Object.keys(e.parts).length===1?' cube':' cubes')+'    •    Inventor  '+banners[e.first]+'  +25% speed',x+210,y+125,13,mint,'left')
+ if(!media){
+ txt('Market',x+42,y+175,13,mint,'left');txt('Stock',x+213,y+175,13,mint)
+ txt('Brand share',x+352,y+175,13,mint);txt('Brand bonus',x+666,y+175,13,mint);txt('Sale price',x+797,y+175,13,mint)
+ markets.forEach((m,i)=>{
+ let Y=y+213+i*68
+ btn(x+29,Y-21,137,42,m.name+' • '+districtName(zone(m)),()=>{cx=m.x;cz=m.z;menu('')},'#30545a',12)
+ txt(e.qty[i]+'/20',x+213,Y)
+ let rows=pie(e,m,x+280,Y,27)
+ rows.forEach(({id,share},j)=>{
+ let a=x+327+j%2*123,b=Y+(rows.length>2?Math.floor(j/2)*21-10:0)
+ dot({x:a,y:b},5,flags[id]);txt(banners[id]+' '+round(share*100)+'%',a+11,b,12,paper,'left')
+ })
+ let f=rows.find(v=>!v.id)?.share||0
+ txt('×'+brandFactor(f).toFixed(2),x+666,Y,16,mint);txt('$'+price(p,m),x+797,Y,18,sun)
+ })
+ btn(x+29,y+523,181,33,'Copy blueprint',()=>copyPlan(e),sun,13)
+ txt('Share weights each unit made once and each local sale twice.',x+550,y+541,13)
+ return
+ }
+ if(!v){
+ txt('Produce this configuration to start your own campaign.',x+450,y+290,17)
+ btn(x+300,y+340,300,44,'Copy blueprint',()=>copyPlan(e),sun);return
+ }
+ btn(x+28,y+165,350,42,editing?(v.name+'▏'):(v.name||'Name this product  ✎'),()=>editing=!editing,editing?mint:'#345359')
+ txt('Type a name and press Enter. Choose up to two per group.',x+402,y+186,13,paper,'left')
+ txt('TARGET HOBBIES',x+30,y+237,14,mint,'left')
+ txt('DESCRIBE IT',x+30,y+396,14,mint,'left')
+ v.words??=shuffleWords()
+ btn(x+677,y+378,192,32,'Shuffle adjectives',()=>{v.words=shuffleWords();v.tags[1]=[]},'#365561',12)
+ for(let k of [0,1]){
+ let ids=k?v.words:interests.map((_,i)=>i)
+ ids.forEach((id,i)=>{
+ let a=v.tags[k],on=a.includes(id)
+ choice(x+29+i%6*141,y+(k?422:254)+Math.floor(i/6)*52,133,45,segments[k][id],()=>{
+ editing=false
+ if(on)a.splice(a.indexOf(id),1);else{if(a.length===2)a.shift();a.push(id)}
+ },on)
+ })
+ }
+ let words=v.tags[1].map(i=>adjectives[i]).join(' ')
+ txt('“The '+(words?words+' ':'')+(v.name||'new cube')+' for '+(v.tags[0].map(i=>interests[i]).join(' & ')||'everyone')+'.”',x+450,y+542,16,sun)
+}
+function shuffleWords(){
+ let ids=adjectives.map((_,i)=>i)
+ for(let i=ids.length-1;i;i--){let j=rand(i+1);[ids[i],ids[j]]=[ids[j],ids[i]]}
+ return ids.slice(0,12)
+}
+function copyPlan(e){
+ if(job)return toast('Wait for assembly')
+ let locked=Object.keys(e.parts).map(Number).filter(i=>!open.includes(i))
+ if(locked.length)return toast('Unlock '+locked.length+' more blueprint slots first')
+ templates.push({...e.parts});ti=templates.length-1;resetParts();menu('Blueprint')
+}
+function surveyPanel(x,y){
+ let d=districts[district],known=research[district]??=Array(5).fill(false)
+ txt('REGIONS   /   10 × 10',x+30,y+92,14,mint,'left')
+ for(let i=0;i<100;i++){
+ let X=x+30+i%10*39,Y=y+117+Math.floor(i/10)*39,m=markets.find(a=>zone(a)===i)
+ btn(X,Y,36,36,districtName(i),()=>district=i,i===district?sun:m?mint:research[i]?.some(Boolean)?'#406773':'#254247',12)
+ }
+ txt('Mint squares contain markets',x+220,y+532,13,mint)
+ frame(x+440,y+82,432,457)
+ txt('Region '+districtName(district),x+462,y+116,22,paper,'left')
+ txt(markets.filter(m=>zone(m)===district).map(m=>m.name).join(' • ')||'No market',x+462,y+146,14,mint,'left')
+ txt(known.some(Boolean)?d.pop+' residents':'Population unknown',x+462,y+175,14,paper,'left')
+ categories.forEach((c,i)=>{
+ let Y=y+207+i*56,cost=[22,22,14,14,18][i]
+ txt(c,x+462,Y+20,14,paper,'left')
+ if(known[i])txt(segments[i][d.traits[i]],x+835,Y+20,15,sun,'right')
+ else btn(x+647,Y,202,40,'Research   $'+cost,()=>{if(pay(cost)){known[i]=true;beep(660,.17)}},'#395b62')
+ })
+ let entry=Object.values(catalog)[listing]
+ if(entry){
+ let cs=Object.values(entry.parts),attrs=[(cs.length+new Set(cs).size)%6,(cs.length-1)%5,(cs.reduce((a,b)=>a+b,0)+3*cs.length)%20]
+ txt('Product fit • '+attrs.map((v,i)=>segments[i+2][v]).join(' / '),x+656,y+508,12,mint)
+ }else txt('Surveys reveal the dominant group in each region.',x+656,y+508,12,mint)
+}
+function borders(map=false){
+ for(let n of nations){
+ let p=map?{x:W-104+n.x*.29,y:417+n.z*.226}:project(n.x,n.z)
+ g.save();g.beginPath();g.ellipse(p.x,p.y,n.radius*(map?.29:s),n.radius*(map?.226:.68*s),0,0,7)
+ g.fillStyle=flags[n.id];g.globalAlpha=.1;g.fill();g.globalAlpha=1;g.strokeStyle=flags[n.id]
+ g.lineWidth=map?1.6:3;g.lineCap='round';g.setLineDash(map?[1,3]:[1,8]);g.stroke();g.restore()
+ }
+}
+function batchButton(){
+ let p=project(0,0),x=p.x-91,y=p.y+1.56*s+42,full=Object.keys(pieces).length===slots().length
+ if(x<0||x+182>W||y>H-143||y<80)return
+ if(job){
+ frame(x,y,182,41);rect(x+5,y+27,172*(1-job.left/job.total),8,mint)
+ txt('Assembling • '+job.left.toFixed(1)+'s',x+91,y+15,13)
+ }else if(full&&live(yard))btn(x,y,182,39,'Assemble  •  '+startBatch(pieces,0).total.toFixed(1)+'s',assemble,sun)
+ else{rect(x,y,182,31,ink);txt('Assembly   '+Object.keys(pieces).length+' / '+slots().length,x+91,y+15,13,mint)}
+}
+
 function modal(){
  rect(0,0,W,H,'#0d1b2b77',0)
+ if(panel==='Media Agency'||panel==='Markets')return report()
  let x=W/2-300,y=H/2-253
  if(panel==='Blueprint'){x-=99;preview(x+610,y+100)}
  if(panel==='Orders'){x=clamp(contextAt.x,15,W-615);y=clamp(contextAt.y,15,H-520)}
@@ -697,9 +1155,14 @@ function modal(){
  let label=(t,j,c=mint)=>txt(t,x,y+j*46+19,15,c,'left')
  if(panel==='Upgrades'){
  improvements.forEach((n,i)=>{
+ if(i===6){
+ let t=nations[0],cost=reachCost(t)
+ card(x,y+261,271,79,6,'Territory • '+t.radius+' tiles',t.radius>=264?'MAX':'+12 radius   $'+cost,()=>{if(t.radius<264&&pay(cost))expand(t)})
+ return
+ }
  let v=levels[i],cost=ceil(costs[i]*((i===1||i===2)?1:1.52**v))
  let max=i===7&&v===5||i===6&&v>=10
- let stat=i===0?period().toFixed(2)+'s / cube':i===7?'Tier '+(v+1):i===4?(22*.55**v).toFixed(1)+'% errors':i===6?'×'+(1+.025*v).toFixed(3):i===1||i===2?people.filter(u=>u.job===(i===1?'mine':'trade')).length+' active':'Level '+v
+ let stat=i===0?period().toFixed(2)+'s / cube':i===7?'Tier '+(v+1):i===4?(22*.55**v).toFixed(1)+'% errors':i===6?'×'+(1+.025*v).toFixed(3):i===1||i===2?people.filter(u=>!u.enemy&&u.job===(i===1?'mine':'trade')).length+' active':'Level '+v
  card(x+i%2*280,y+Math.floor(i/2)*87,271,79,i,n,stat+'   •   '+(max?'MAX':'$'+cost),()=>{
  if(i===7&&!live(fort))return toast('Rebuild the barracks first')
  if(!max&&pay(cost)){levels[i]++;if(i===1||i===2)truck(i===1?'mine':'trade')}
@@ -724,7 +1187,8 @@ function modal(){
  label('Slot $'+cost+'     •     ★ accepts any color     •     Auto-saved #'+(ti+1),6.55)
  btn(x,y+355,170,48,'‹ Previous',()=>next(-1));btn(x+180,y+355,180,48,'Save a copy',()=>{templates.push({...plan()});ti=templates.length-1;resetParts()},sun);btn(x+370,y+355,180,48,'Next ›',()=>next(1))
  }else if(panel==='Build'){
- row('Build mine   •   $75   /   Place on a colored vein',8,()=>{tool=8;menu('')},sun)
+ btn(x,y+368,267,40,'Build mine   $75',()=>{tool=8;menu('')},sun)
+ btn(x+277,y+368,275,40,agency(0)?'Media Agency':'Media Agency   $90',()=>{if(agency(0))menu('Media Agency');else{tool=9;menu('')}},mint)
  roads.slice(0,8).forEach((n,i)=>row(n+'    '+(['','+15%','+30%','+60%','100 HP','250 HP','600 HP',''][i])+'     $'+fees[i]+' / tile',i,()=>{tool=i;menu('')}))
  }else if(panel==='Barracks'){
  let list=roster[page];if(itemPage>=list.length)itemPage=0;let off=Math.floor(itemPage/8)*8
@@ -739,24 +1203,8 @@ function modal(){
  })
  btn(x,y+366,175,36,'Previous',()=>itemPage=Math.max(0,off-8));txt((off/8+1)+' / '+ceil(list.length/8),x+276,y+384)
  btn(x+377,y+366,175,36,'Next',()=>itemPage=off+8<list.length?off+8:0)
- }else if(panel==='Markets'){
- let entries=Object.values(catalog),entry=entries[listing],p=entry&&product(entry.parts)
- if(entry){
- btn(x,y,48,50,'‹',()=>listing=(listing+entries.length-1)%entries.length)
- parcel(x+103,y+24,p,13)
- txt('Product '+(listing+1)+' / '+entries.length,x+151,y+15,16,paper,'left')
- txt('Reverse engineering • '+Math.floor(clock-entry.born)+'s since invention',x+151,y+37,12,mint,'left')
- btn(x+504,y,48,50,'›',()=>listing=(listing+1)%entries.length)
- ;['Supply','Premium','Price'].forEach((n,j)=>txt(n,x+257+j*115,y+77,13,mint))
- }else{label('Build a product to register it. Raw cube prices below.',0);colors.forEach((c,i)=>cube(x+222+i*68,y+61,12,c))}
- markets.forEach((m,j)=>{let Y=y+92+52*j;btn(x,Y,180,42,m.name+'  '+round(dist(yard,m))+' tiles',()=>{cx=m.x;cz=m.z;menu('')})
- if(entry){txt(entry.qty[j]+' / 20',x+257,Y+21);txt('+'+round(premium(p,m)*100)+'%',x+372,Y+21,14,mint);txt('$'+price(p,m),x+487,Y+21,16,sun)}
- else colors.forEach((c,i)=>txt('$'+price(offer(i),m),x+222+i*68,Y+21,16))
- })
- txt('Distant markets copy designs over time. Full supply ends the premium.',x+276,y+368,13,mint)
- txt(notice,x+276,y+395,13)
  }else if(panel==='Fleet'){
- let trucks=people.filter(u=>u.job),list=trucks.slice(page*5,page*5+5)
+ let trucks=people.filter(u=>u.job&&!u.enemy),list=trucks.slice(page*5,page*5+5)
  txt('VEHICLE                         DESTINATION             CONTROL                 ROUTE',x,y+13,13,mint,'left')
  list.forEach((u,i)=>{
  let Y=y+34+i*61,dig=u.job==='mine'
@@ -807,7 +1255,7 @@ function modal(){
  }else if(panel==='Market news'){label(notice,1);row('View prices',3,()=>menu('Markets'));row('Continue',4,()=>menu(''),sun)
  }else if(over){label('All buildings lost. Sales $'+earned+'   •   Waves '+wave,1);row('Start over',3,restart,sun)}
  else{
- ;['Drag a Mine cube to a glowing Assembly tile.','Each wrong cube costs its share of a 75% penalty.','Drag Ready onto a nearby empty hauler. Paid on arrival.','Fleet changes destinations and switches to automatic pickup.','Right-click ground to move, enemies to attack, trucks to escort.','Hover over buildings to repair. Click the map to travel.','WASD / middle drag to pan   •   Wheel zoom   •   Space to pause','VR: point & trigger, squeeze for orders, sticks to move / zoom'].forEach((t,i)=>label(t,i,paper))
+ ;['Fill the glowing tiles, then click Assemble below the field.','Each wrong cube costs its share of a 75% penalty.','Drag Ready onto a nearby empty hauler. Paid on arrival.','Fleet changes destinations and switches to automatic pickup.','Right-click ground to move, enemies to attack, trucks to escort.','Hover over buildings to repair. Click the map to travel.','WASD / middle drag to pan   •   Wheel zoom   •   Space to pause','VR: point & trigger, squeeze for orders, sticks to move / zoom'].forEach((t,i)=>label(t,i,paper))
  row('Resume',8,()=>menu(''),sun)
  }}
 let itemPage=0
@@ -815,11 +1263,13 @@ function at(p){return people.find(u=>dist(ground(p,.65),u)<.7||dist(ground(p,1.2
 function press(p,b=0){
  mouse=p
  let f=buttons.slice().reverse().find(v=>within(p,v.x,v.y,v.w,v.h))
- if(drag)cancel();if(!f)tip=null;if(panel||b===0&&f){if(f)f.fn();else if(!over)menu('');return}
+ if(drag)cancel();if(!f)tip=null;if(panel||b===0&&f){if(f){beep(475,.045);f.fn()}else if(!over)menu('');return}
  if(b===2){
  tip=null
  if(!selected.length){tool=0;return}
  focus=at(p)
+ let wallTarget=tiles[key(ground(p))]
+ if(wallTarget?.enemy&&wallTarget.hp>0)focus=wallTarget
  if(focus.enemy||!people.includes(focus)&&!buildings.includes(focus)){
  if(!inside(focus))return
  for(let u of selected){
@@ -831,6 +1281,12 @@ function press(p,b=0){
  contextAt=p;menu('Orders');return
  }
  if(b===1){drag={p,cx,cz,pan:true};return}
+ if(tool===9){
+ let a={x:round(ground(p).x),z:round(ground(p).z)}
+ if(!survey(a).clear||agency(0))return toast('Choose a clear site inside your territory')
+ if(pay(90)){addSite(a,0,{media:true,name:'Media Agency'});tool=0;menu('Media Agency')}
+ return
+ }
  if(tool===8){if(inside(ground(p)))buildMine(cell(key(ground(p))));return}
  if(tool){drag={paint:true,last:ground(p)};paint(ground(p));return}
  let target=targets.find(t=>t.w?within(p,t.x,t.y,t.w,t.h):Math.hypot(t.x-p.x,t.y-p.y)<t.r)
@@ -850,7 +1306,7 @@ function move(p){
 }
 function slot(p){let a=ground(p,.42),x=round(a.x),z=round(a.z);return abs(x)<=1&&abs(z)<=1?4+x+z*3+layer*9:-1}
 function truckAt(p){
- return people.find(u=>u.job==='trade'&&live(u)&&!u.load&&dist(u,yard)<8&&
+ return people.find(u=>!u.enemy&&u.job==='trade'&&live(u)&&!u.load&&dist(u,yard)<8&&
  (dist(u,ground(p,.7))<1.1||dist(u,ground(p))<1))
 }
 function release(p){
@@ -869,7 +1325,7 @@ function release(p){
  if(Math.hypot(w,h)>7)selected=people.filter(u=>!u.enemy&&within(project(u.x,u.z,.6),Math.min(p.x,d.p.x),Math.min(p.y,d.p.y),abs(w),abs(h)))
  else{
  let u=at(p);selected=people.includes(u)&&!u.enemy?[u]:[]
- if(buildings.includes(u)){focus=u;if(u.foreign)menu('Markets');else showTip(u,p)}
+ if(buildings.includes(u)){if(u.enemy)return toast(banners[u.owner]+' • '+u.name);focus=u;if(u.foreign)menu('Markets');else showTip(u,p)}
  }
 }
 function cancel(){if(drag?.a)drag.a.splice(drag.i,0,drag.v);drag=null}
@@ -889,11 +1345,20 @@ function overlay(){
  if(session)dot(mouse,6,paper)
 }
 const point=e=>({x:e.clientX*W/canvas.clientWidth,y:e.clientY*H/canvas.clientHeight})
-canvas.onpointerdown=e=>{canvas.setPointerCapture(e.pointerId);press(point(e),e.button)}
+canvas.style.cursor='none'
+canvas.onpointerdown=e=>{try{sound??=new AudioContext();if(sound.state==='suspended')sound.resume()}catch{};canvas.setPointerCapture(e.pointerId);press(point(e),e.button)}
 canvas.onpointermove=e=>move(point(e));canvas.onpointerup=e=>release(point(e));canvas.onpointercancel=cancel
 canvas.oncontextmenu=e=>e.preventDefault()
 canvas.onwheel=e=>zoom=clamp(zoom*Math.exp(-e.deltaY*.001),.28,2.65)
-onkeydown=e=>{keys[e.code]=1;if(e.repeat||over)return
+onkeydown=e=>{
+ if(editing){
+ e.preventDefault();let v=Object.values(catalog)[listing]?.makers[0]
+ if(e.key==='Enter'||e.key==='Escape'||!v)editing=false
+ else if(e.key==='Backspace')v.name=v.name.slice(0,-1)
+ else if(e.key.length===1&&!e.ctrlKey&&!e.metaKey&&v.name.length<23)v.name+=e.key
+ return
+ }
+ keys[e.code]=1;if(e.repeat||over)return
  if(e.code==='Escape'){tip=hover=null;cancel();menu('');tool=0;selected=[]}
  if(e.code==='Space'){cancel();menu(panel?'':'Paused')}
  if(drag)return;if(!panel&&e.code==='ArrowRight')next(1)
@@ -912,13 +1377,13 @@ function draw(t){
  if(t>saveAt){saveAt=t+10000;save()}
  }
  if(over)panel='Town lost'
- buttons=[];targets=[];world();combatFX();hud();tooltip()
+ buttons=[];targets=[];world();combatFX();batchButton();hud();tooltip()
  if(panel){buttons=[];modal()}
- overlay()
+ overlay();claw()
 }
 function save(){
  if(drag?.a||over)return
- try{localStorage.cubeFrontier=JSON.stringify({version:3,activeMine,catalog,supplyAt,clock,money,earned,raid,eventAt,ambush,wave,tiles,ore,stock,pieces,goods,templates,ti,open,layer,levels,buildings,people:people.map(({hit,path,goal,rev,attack,follow,...u})=>({...u,escort:people.indexOf(follow)}))})}catch{}
+ try{localStorage.cubeFrontier=JSON.stringify({version:4,nations,districts,research,job,activeMine,catalog,supplyAt,clock,money,earned,raid,eventAt,ambush,wave,tiles,ore,stock,pieces,goods,templates,ti,open,layer,levels,buildings,people:people.map(({hit,path,goal,rev,attack,follow,...u})=>({...u,escort:people.indexOf(follow)}))})}catch{}
 }
 function restart(){try{localStorage.removeItem('cubeFrontier')}catch{}location.reload()}
 try{
@@ -928,7 +1393,8 @@ try{
  buildings.forEach((b,i)=>Object.assign(b,data.buildings[i],{x:b.x,z:b.z}))
  levels[8]??=0
  for(let u of people)if(u.job)u.speed=3.3
- for(let m of data.buildings.slice(8)){buildings.push(m);mines.push(m)}
+ for(let m of data.buildings.slice(8)){buildings.push(m);if(!m.owner&&m.oreTypes)mines.push(m)}
+ if(data.version>=4){nations=data.nations;districts=data.districts;research=data.research;job=data.job;markets.forEach((m,i)=>m.banner=nations.find(n=>n.market===i)?.id)}
  activeMine=clamp(data.activeMine||0,0,mines.length-1)
  if(data.version>=2){catalog=data.catalog||{};supplyAt=data.supplyAt||clock+30}
  else{
@@ -939,6 +1405,7 @@ try{
  people.forEach(u=>u.follow=people[u.escort])
  }
 }catch{}
+if(!nations.length)establish()
 onpagehide=()=>{cancel();save()}
 function frameLoop(t){if(!session)draw(t);requestAnimationFrame(frameLoop)}
 requestAnimationFrame(frameLoop)
